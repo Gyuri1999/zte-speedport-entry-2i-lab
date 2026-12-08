@@ -1,0 +1,19 @@
+[
+  {
+    "observed_at": "2026-12-03T10:35:51Z",
+    "source": "h108n-netbsd repository docs (repo-reported; not live scan)",
+    "confidence": "unverified",
+    "facts": [
+      "Repository targets ZTE ZXHN H108N hardware revision V2.5 and firmware V2.5.0_WindT13; verify these match the connected router.",
+      "SoC reported as Realtek RTL8672; repository notes vendor tree calls it RTL8676.",
+      "CPU reported as Lexra RLX5281, PRID 0x0000dc01, big-endian MIPS-I; repository reports missing lwl/lwr/swl/swr instructions.",
+      "RAM reported as 32 MB; flash reported as 8 MB SPI NOR mapped at 0xBD000000.",
+      "UART reported as 16550A at 0xB8002100, registers four bytes apart, IRQ 13, 115200 8-N-1; physical header pin order is undocumented.",
+      "Interrupt controller reported at 0xB8003000/0xB8003004; timer and watchdog block at 0xB8003100/0xB800311C.",
+      "Repository reports NetBSD 11 booting on its H108N unit to a serial root shell with a memory-disk root.",
+      "Repository reports Ethernet, SPI flash, Wi-Fi, ADSL, USB and RTC support are not implemented in its NetBSD port.",
+      "Repository warns stock-loader xmodem/TFTP paths are firmware-upgrade paths; it reports using a Linux RAM loader instead. Do not execute loader commands based on this summary.",
+      "All items above are repository-reported observations and require matching them to the live router before being treated as confirmed for that device."
+    ]
+  }
+]

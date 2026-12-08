@@ -1,0 +1,25 @@
+# Contains private router configuration backups, credentials and serial logs.
+backup/*
+logs/*
+sensitive/*
+*.xml
+*.key
+screenlog.*
+
+# Stock firmware binaries taken from the router (proprietary, may hold secrets)
+references/zte-runtime/*
+!references/zte-runtime/README.md
+# Vendor GPL tarball contents (large; get it from the vendor)
+references/tplink-w9970-gpl/
+# Build products
+loader/obj/
+loader/tftp/
+*.o
+*.elf
+*.ko
+# Third-party tool with its own repository (commit in MANIFEST.txt)
+tools/zte-config-utility/
+# Local
+.DS_Store
+.claude/
+__pycache__/

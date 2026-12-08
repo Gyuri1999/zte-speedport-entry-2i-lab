@@ -1,0 +1,16 @@
+{
+  "vendor": "ZTE",
+  "model": "ZXHN H108N V2.5 (NetBSD project reference)",
+  "hardware_revision": "V2.5 (reported by linked project; verify on device label)",
+  "firmware": "V2.5.0_WindT13 (reported by linked project; verify on device)",
+  "soc": "Realtek RTL8672 (vendor tree reportedly calls it RTL8676)",
+  "cpu": "Realtek Lexra RLX5281, PRID 0x0000dc01",
+  "architecture": "Big-endian MIPS-I / Lexra; lacks lwl/lwr/swl/swr",
+  "bootloader": "Realtek RTL867X loader; safe RAM/TFTP boot not established",
+  "serial": "3.3 V TTL; 16550A at 0xB8002100, IRQ 13; board pin order unknown",
+  "serial_baud": 115200,
+  "serial_data_bits": 8,
+  "serial_parity": "N",
+  "serial_stop_bits": 1,
+  "evidence_source": "https://github.com/Gyuri1999/h108n-netbsd (project-reported hardware revision; verify against connected unit)"
+}

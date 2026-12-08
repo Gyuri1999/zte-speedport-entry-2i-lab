@@ -1,0 +1,10 @@
+SHA-256 checksums (local archive artifacts)
+
+ZTE config utility upstream commit: e3a1a7f56c2df26a02f52f72b16173d0702d9ad0
+
+db6deb1d101c3286ff2e9167b4c44c3832af47ae82a30f07c22814d2f49f12cb  backup/original-router-backup.bin  (27494 bytes)
+ece61d4cc443ffb271a9d53927fb2fa5fac51036f98aa37a53154817c05b501e  backup/telnet-enabled-restore.bin  (27494 bytes)
+a2ce65bad5adb4fb8cfca683eb720ebf4b86325d2cbbf2b9100551a208a4a6a4  logs/serial-boot.txt  (24165 bytes)
+ce4889274bfa86cd9b2c23fdf28d68d016fd34d13de823fcef20d2a7d1760f6f  logs/serial-boot-2026-11-30.txt  (36507 bytes)
+2ce1d688b92c71f357eaa8ca496c7d500e3d47eb6618e0db240def87138ac2ea  logs/kernel-config-3.4.11-rt19.gz  (13050 bytes)
+a8eeca5d7caf70e3641a7a52ec052adf7ed277e8854d437dd4ed431106300950  logs/kallsyms-3.4.11-rt19.txt  (788151 bytes)
