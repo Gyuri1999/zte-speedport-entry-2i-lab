@@ -36,12 +36,14 @@ leaves, the fault appears; set again, it is gone.
   HTTPS page 200, 16.4 MB received in 9 s (1.8 MB/s), 20 MB sent in 8.3 s
   (2.4 MB/s), 39 of 40 pings to 1.1.1.1 answered during a transfer. The home
   line was not measured separately, so these are not the router's limits.
-- Access point from flash: a phone joins, takes an address and answers ping.
-  It had left before the WAN cable was connected, so Internet over Wi-Fi is
-  not tested. `netstat` counts 5192 output errors against 3973 packets on
-  `bnw0`; not explained yet.
-- Still to test from flash: Internet over the access point, and running for
-  hours.
+- Access point from flash (#82, 2026-12-24): a phone joins, takes an address
+  and reaches the Internet through NAT (119 connections at once); 20 of 20
+  pings answered, 10-934 ms (245 ms average) with the phone in use.
+- Output errors on `bnw0`: 5192 had been counted before the phone rejoined.
+  With it in use they grow by about 1% of the packets (57 against 4975 in 25 s
+  or a little more). The driver also counts frames for stations that are not
+  associated, which may be the old ones; not proven.
+- Still to test from flash: running for hours.
 - #82 also sets PCIe `0x4008` (0 after CFE, `0x80c80` after Linux) and the
   BAR1 byte order in `0x0188`. Their effect was not tested separately.
 - `bnw`: the chip's second register window is PCI configuration `0xac`, not
