@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #81. The full
+State of 24 December 2026, kernel #82. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -10,34 +10,30 @@ log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 | Boot to the shell | works | works (#70, #71, #76) |
 | Settings from flash | work | work (#76) |
 | Ethernet link | works | comes up by itself (#76) |
-| Ethernet traffic | works | **none** up to #80; possible fix in #81 |
-| Wi-Fi | works | chip starts (#80), but a scan finds nothing |
+| Ethernet traffic | works | **none** up to #80; fixed in #82, not tested |
+| Wi-Fi | works | no reception (#80); fixed in #82, not tested |
 | Reboot | works | works |
 
-## Open: Ethernet after CFE, second cause found, fix not tested
+## Network after CFE: causes proven, fixes not yet tested from flash
 
-Two registers of switch page 0 that the stock Linux sets and CFE does not:
+Three settings that the stock Linux makes and CFE does not. Each was shown
+on 24 December 2026 on a system started from RAM: put back to the value CFE
+leaves, the fault appears; set again, it is gone.
 
-- `0xa8` (`iudma_ctrl`), bit `0x1000`. On a system started from RAM, clearing
-  it loses every ping and setting it brings them back. Kernel #80 sets it,
-  but started from flash on 24 December 2026 it still received no frame.
-- `0x0e` (IMP port state). `0x8b` after the stock Linux (link forced up,
-  1000 full duplex), `0x0a` after CFE (link down). Kernel #81 sets it. Not
-  tested yet.
-- Do not write `0x3c` with 32 bits: the system froze right after that. Use
-  `hw.bcmeth0.poke` (page << 16 | register << 8 | value) for single bytes.
+| Register | Stock Linux | After CFE | Without it |
+|---|---|---|---|
+| switch `0xa8` bit `0x1000` (`iudma_ctrl`) | set | clear | every ping lost |
+| switch `0x0e` (IMP port state) | `0x8b`, link forced up | `0x0a`, link down | every ping lost |
+| PCIe `0x40ac` bit 0 (UBUS BAR1 access enable) | set | clear (assumed, not read) | Wi-Fi: transmit timeout, scan finds nothing |
 
-## Open: Wi-Fi after CFE
-
-- The PCIe bridge setup works: link up, chip found and given its address.
-- `bnw` wrote the chip's second register window to PCI configuration `0x84`.
-  The right register is `0xac`. It had worked only because Linux had left
-  `0xac` at the right value. Corrected in #77. Kernel #80, started
-  from flash on 24 December 2026, loads the microcode and sets up PHY and
-  radio.
-- Still open: on that system a scan found no network and `bnw0` reported a
-  transmit timeout. The same commands have not been run on a system started
-  from RAM for comparison.
+- #80 sets the first, #81 the second, #82 the third. #80 started from flash
+  had no Ethernet and no Wi-Fi reception; #82 has not been started from flash.
+- #82 also sets PCIe `0x4008` (0 after CFE, `0x80c80` after Linux) and the
+  BAR1 byte order in `0x0188`. Their effect was not tested separately.
+- `bnw`: the chip's second register window is PCI configuration `0xac`, not
+  `0x84`. Corrected in #77; the chip starts after CFE.
+- Do not write switch `0x3c` with 32 bits: the system froze right after
+  that. Use `hw.bcmeth0.poke` (page << 16 | register << 8 | value).
 
 ## Tested on the router
 
