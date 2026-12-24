@@ -20,8 +20,12 @@ station acknowledges them and then drops them. Same phone, 25 pings each:
 | 0 | MCS 0 / MCS 4 | chip | 0 / 0 |
 | 2 | MCS 0 / MCS 4 / automatic | software | 25 / 25 / 25 |
 
-What the chip does differently for these frames is not known. Software AES is
-slow on this processor, so `httest=2` is a way around it, not the solution.
+The reason is in the microcode (ucode30_mimo, disassembled with b43-dasm). For the
+encryption of an 802.11n frame it takes the length from the PLCP header of the
+**fallback** rate (offset 54 of the TX header) and, unless the fallback is CCK, reads
+it in the 802.11n layout, bytes 55 and 56. The driver had 6 Mb/s 11g there, which
+read this way gives an eighth of the length. Kernel #88 uses MCS 0 as the
+fallback of every 802.11n frame. **#88 is built, not yet run on the router.**
 
 Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
 The
