@@ -61,6 +61,9 @@ console is needed for the way back.
 | Switch and PCIe without power | PMC commands | `machdep.c` |
 | Flash with ECC off | set-feature `0xb0` = `0x18` | `bcmnand.c` |
 | Ethernet PHYs without DLL bypass | `0x100050a8` bit 1 | `bcmeth.c` |
+| Switch cut off from the CPU's DMA | switch `0xa8` bit `0x1000` | `bcmeth.c` |
+| Switch's CPU port with link down | switch `0x0e` = `0x8b` | `bcmeth.c` |
+| PCIe devices not allowed to reach RAM | PCIe `0x40ac` = 1 | `bcmpcie.c` |
 | PCIe core in reset, bridge blank | release, program buses and windows | `bcmpcie.c` |
 | Wi-Fi chip without address | write its BAR | `bcmpcie.c` |
 

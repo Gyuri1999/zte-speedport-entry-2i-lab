@@ -65,7 +65,8 @@ Interrupt bits (controller bit = Linux IRQ - 8):
 3. `p0[0x0b] |= 0x03` (switch mode: forwarding on, managed).
 4. `p0[0x08] = 0xbc` (IMP traffic control).
 5. `p2[0x00] = 0x8a` (global management: IMP port enable).
-6. `p0[0xa8] |= 0x200` (32-bit, iudma_ctrl).
+6. `p0[0xa8] |= 0x200` (32-bit, iudma_ctrl). Bit `0x1000` must be set too, and
+   `p0[0x0e] = 0x8b` (CPU port link forced up); see [status.md](status.md).
 7. `p34[0x07] = 0`.
 8. `p30[0x80] = 0x14`; `p30[0x81..0x84]` = 4 bytes from `.rodata`; `p30[0x02] = 0` (16-bit). QoS.
 9. `pA[0x0e] = 31`, then per queue pA[0x10..0x16 step 2 (+8k)] =

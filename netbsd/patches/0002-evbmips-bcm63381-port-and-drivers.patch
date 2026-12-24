@@ -524,10 +524,10 @@ index 000000000..a1ef4d86a
 +#endif /* _EVBMIPS_BCM63381_BCM63381VAR_H_ */
 diff --git a/sys/arch/evbmips/bcm63381/bcmeth.c b/sys/arch/evbmips/bcm63381/bcmeth.c
 new file mode 100644
-index 000000000..e405bc5e5
+index 000000000..45a7d4f54
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcmeth.c
-@@ -0,0 +1,1185 @@
+@@ -0,0 +1,1276 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -592,6 +592,8 @@ index 000000000..e405bc5e5
 +#define	 PORT_CTRL_DISABLE	0x03
 +#define	SW_IMP_CTRL		0x08		/* page 0 */
 +#define	SW_MODE			0x0b		/* page 0 */
++#define	SW_IMP_STATE		0x0e		/* page 0, IMP port state */
++#define	 IMP_STATE_OVR		0x80
 +#define	SW_PORT_OVERRIDE(p)	(0x58 + (p))	/* page 0 */
 +#define	 OVR_ENABLE		0x40
 +#define	 OVR_1000		0x08
@@ -836,9 +838,22 @@ index 000000000..e405bc5e5
 +	SW8(0, SW_MODE) |= 0x03;		/* forwarding, managed */
 +	SW8(0, SW_IMP_CTRL) = 0xbc;		/* IMP: RX uc/mc/bc */
 +	SW8(2, 0x00) = 0x8a;			/* global mgmt: IMP on */
-+	SW32(0, 0xa8) |= 0x200;			/* iudma_ctrl */
++	/*
++	 * iudma_ctrl.  Bit 0x1000 is needed: without it no frame passes
++	 * between the switch and the DMA, in either direction.  The vendor
++	 * Linux leaves it set, CFE does not.
++	 */
++	SW32(0, 0xa8) |= 0x1200;
++	/*
++	 * The IMP port has no PHY to report its link: force it up, 1000
++	 * full duplex.  CFE leaves it at 0x0a, link down, and then no
++	 * frame passes either.
++	 */
++	SW8(0, SW_IMP_STATE) = IMP_STATE_OVR | OVR_1000 | OVR_FDX | OVR_LINK;
 +	SW8(0x34, 0x07) = 0;
 +	SW8(0x30, 0x80) = 0x14;
++	for (i = 0; i < 4; i++)
++		SW8(0x30, 0x81 + i) = 1;	/* class to queue map */
 +	SW16(0x30, 0x02) = 0;
 +
 +	SW16(0x0a, 0x0e) = 31;			/* flow control */
@@ -852,6 +867,10 @@ index 000000000..e405bc5e5
 +	SW16(0, 0x36) = 0x100;
 +	SW32(0, 0xac) = 0x688;			/* rxfilt_ctrl */
 +	SW32(0, 0x28) = 0x00800100;
++	SW16(0, 0x26) = 0x200;			/* WAN port map: none */
++	SW16(0, 0x3c) = 0x100;			/* no learning on the IMP */
++	SW16(0, 0xd0) = 63;			/* EEE wake times */
++	SW16(0, 0xd2) = 35;
 +	SW8(0, 0x88) = 2;			/* fast aging */
 +	SW16(0x40, 0x08) = 0x800;
 +
@@ -1039,6 +1058,70 @@ index 000000000..e405bc5e5
 +	s = splnet();
 +	bcmeth_mdio_write(phy, reg, (uint16_t)v);
 +	splx(s);
++	return 0;
++}
++
++/* Switch pages that answer; others give a bus error. */
++static const uint8_t bcmeth_pages[] = {
++	0, 1, 2, 3, 4, 5, 0x0a, 0x30, 0x31, 0x32, 0x34, 0x40 };
++
++static bool
++bcmeth_page_ok(u_int page)
++{
++	u_int i;
++
++	for (i = 0; i < __arraycount(bcmeth_pages); i++)
++		if (bcmeth_pages[i] == page)
++			return true;
++	return false;
++}
++
++/* hw.bcmeth0.poke: write one byte, page << 16 | register << 8 | value. */
++static int
++bcmeth_sysctl_poke(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	int v = 0, error, s;
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (v < 0 || !bcmeth_page_ok((u_int)v >> 16))
++		return EINVAL;
++	s = splnet();
++	SW8((u_int)v >> 16, (v >> 8) & 0xff) = v & 0xff;
++	splx(s);
++	return 0;
++}
++
++/* hw.bcmeth0.page: print a page of registers, byte by byte. */
++static int
++bcmeth_sysctl_page(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	int v = 0, error, r, s;
++	u_int i, page;
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (!bcmeth_page_ok((u_int)v))
++		return EINVAL;
++	page = (u_int)v;
++	for (r = 0; r < 0x100; r += 16) {
++		uint8_t b[16];
++
++		s = splnet();
++		for (i = 0; i < 16; i++)
++			b[i] = SW8(page, r + i);
++		splx(s);
++		printf("P %02x %02x", page, r);
++		for (i = 0; i < 16; i++)
++			printf(" %02x", b[i]);
++		printf(" Z\n");
++	}
 +	return 0;
 +}
 +
@@ -1242,6 +1325,14 @@ index 000000000..e405bc5e5
 +		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_ports",
 +		    SYSCTL_DESCR("mask of ports whose traffic is copied"),
 +		    bcmeth_sysctl_mirror, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "page", NULL,
++		    bcmeth_sysctl_page, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "poke", NULL,
++		    bcmeth_sysctl_poke, 0, (void *)sc, 0,
 +		    CTL_CREATE, CTL_EOL),
 +		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
 +		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_to",
@@ -2361,10 +2452,10 @@ index 000000000..ae2fd6d06
 +}
 diff --git a/sys/arch/evbmips/bcm63381/bcmpcie.c b/sys/arch/evbmips/bcm63381/bcmpcie.c
 new file mode 100644
-index 000000000..9dc58a07f
+index 000000000..a3742324e
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcmpcie.c
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,365 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -2582,13 +2673,22 @@ index 000000000..9dc58a07f
 +{
 +
 +	aprint_normal("bcmpcie: reset state: 4008 %08x 4068 %08x 406c %08x "
-+	    "0408 %08x 040c %08x 830c %08x\n", rd(sc, 0x4008), rd(sc, 0x4068),
-+	    rd(sc, 0x406c), rd(sc, 0x0408), rd(sc, 0x040c), rd(sc, 0x830c));
++	    "0408 %08x 040c %08x 830c %08x 0188 %08x 40ac %08x\n",
++	    rd(sc, 0x4008), rd(sc, 0x4068), rd(sc, 0x406c), rd(sc, 0x0408),
++	    rd(sc, 0x040c), rd(sc, 0x830c), rd(sc, 0x0188), rd(sc, 0x40ac));
 +	wr(sc, 0x8314, 0x1e);			/* unmask INTA..INTD */
 +	wr(sc, 0x043c, (rd(sc, 0x043c) & ~0x00ffffffU) | 0x060400);
 +	wr(sc, 0x400c, 0xa0000000);		/* CPU to PCIe window 0 */
 +	wr(sc, 0x4070, 0xbff0a000);		/* its base and limit */
-+	wr(sc, 0x402c, 0x0000000d);		/* RC BAR1: RAM at 0, 128 MB */
++	/*
++	 * DMA from the device: burst align, write combining and 64 byte
++	 * read completions, BAR1 with byte swap, 256 MB of RAM at 0.
++	 * Without the access enable in 0x40ac the device can't reach RAM.
++	 */
++	wr(sc, 0x4008, 0x00080c80);
++	wr(sc, 0x0188, (rd(sc, 0x0188) & ~3U) | 2);
++	wr(sc, 0x402c, 0x0000000d);
++	wr(sc, 0x40ac, 0x00000001);
 +	wr(sc, 0x0018, 0x00020201);		/* buses 1, 2, 2 */
 +	wr(sc, 0x0020, 0xa000a000);		/* memory base and limit */
 +	wr(sc, 0x0024, 0x0001fff1);		/* no prefetchable window */

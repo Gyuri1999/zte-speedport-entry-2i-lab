@@ -7,14 +7,14 @@ log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 | | From the stock Linux (RAM) | From flash, by CFE |
 |---|---|---|
-| Boot to the shell | works | works (#70, #71, #76) |
-| Settings from flash | work | work (#76) |
-| Ethernet link | works | comes up by itself (#76) |
-| Ethernet traffic | works | **none** up to #80; fixed in #82, not tested |
-| Wi-Fi | works | no reception (#80); fixed in #82, not tested |
+| Boot to the shell | works | works (#82) |
+| Settings from flash | work | work (#82) |
+| Ethernet link | works | comes up by itself (#82) |
+| Ethernet traffic | works | works (#82): ping, web interface |
+| Wi-Fi | works | reception works (#82): a scan finds networks; access point not tried yet |
 | Reboot | works | works |
 
-## Network after CFE: causes proven, fixes not yet tested from flash
+## Network after CFE: solved in kernel #82
 
 Three settings that the stock Linux makes and CFE does not. Each was shown
 on 24 December 2026 on a system started from RAM: put back to the value CFE
@@ -24,10 +24,13 @@ leaves, the fault appears; set again, it is gone.
 |---|---|---|---|
 | switch `0xa8` bit `0x1000` (`iudma_ctrl`) | set | clear | every ping lost |
 | switch `0x0e` (IMP port state) | `0x8b`, link forced up | `0x0a`, link down | every ping lost |
-| PCIe `0x40ac` bit 0 (UBUS BAR1 access enable) | set | clear (assumed, not read) | Wi-Fi: transmit timeout, scan finds nothing |
+| PCIe `0x40ac` bit 0 (UBUS BAR1 access enable) | set | clear | Wi-Fi: transmit timeout, scan finds nothing |
 
 - #80 sets the first, #81 the second, #82 the third. #80 started from flash
-  had no Ethernet and no Wi-Fi reception; #82 has not been started from flash.
+  had no Ethernet and no Wi-Fi reception; #82 started from flash has both
+  (24 December 2026: 10 of 10 pings, web interface, 6 networks in a scan).
+- Still to test from flash: access point, WAN and NAT, a start after the power
+  was off, and running for hours.
 - #82 also sets PCIe `0x4008` (0 after CFE, `0x80c80` after Linux) and the
   BAR1 byte order in `0x0188`. Their effect was not tested separately.
 - `bnw`: the chip's second register window is PCI configuration `0xac`, not

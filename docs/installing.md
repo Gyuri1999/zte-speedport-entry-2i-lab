@@ -33,7 +33,8 @@ brings the stock firmware back.
 
 ## From flash (in progress)
 
-**Not for use yet:** Ethernet does not pass traffic in this state
+**Not for permanent use yet:** Ethernet and Wi-Fi reception work since kernel
+#82, but access point and routing have not been tried in this state
 ([status.md](status.md)). These are the steps used for development. They
 write slot 1, and nothing else.
 
