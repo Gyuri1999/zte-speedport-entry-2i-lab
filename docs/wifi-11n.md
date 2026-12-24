@@ -25,7 +25,8 @@ encryption of an 802.11n frame it takes the length from the PLCP header of the
 **fallback** rate (offset 54 of the TX header) and, unless the fallback is CCK, reads
 it in the 802.11n layout, bytes 55 and 56. The driver had 6 Mb/s 11g there, which
 read this way gives an eighth of the length. Kernel #88 uses MCS 0 as the
-fallback of every 802.11n frame. **#88 is built, not yet run on the router.**
+fallback of every 802.11n frame. Tested on 25
+December 2026, see the end of this page.
 
 Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
 The
@@ -90,7 +91,7 @@ not verified for the version in use. The host does the rest, in the new file
 
 | sysctl | Meaning |
 | --- | --- |
-| `hw.bnw0.ht` | 1: 802.11n on (default). 0: 802.11g as before, for stations that associate afterwards |
+| `hw.bnw0.ht` | 1: 802.11n on. 0 (default since #87): 802.11g as before, for stations that associate afterwards |
 | `hw.bnw0.htmcs` | fixed MCS 0-7, or -1 for the rate control |
 | `hw.bnw0.ampdurx` | 1: accept A-MPDUs (default). 0: decline new agreements |
 | `hw.bnw0.bastats` | agreements and the work of the reordering buffer |
