@@ -88,3 +88,22 @@ technician tools, settings in flash across a power cycle.
    the register dump in `bnw`.
 3. Update from the web interface.
 4. Factory reset, clock from NTP, watchdog, bad-block handling.
+
+## Later: Wi-Fi
+
+In this order (decided 24 December 2026).
+
+1. **802.11n.** Now 802.11g: 54 Mb/s on the air, 12-14 Mbit/s measured with
+   TCP. The chip can do two streams, in theory 144 Mb/s in a 20 MHz channel and
+   300 Mb/s in 40 MHz; the Ethernet ports are 100 Mbit/s. The `net80211` in
+   use has no HT, so this is a large job:
+   - HT information elements and negotiation in `net80211`, WMM;
+   - A-MPDU, sending and receiving, with block ACK (probably the largest gain);
+   - MCS rates in `bnw` and in the rate control, one stream first, then two;
+   - 40 MHz as an option.
+2. **Repeater:** client of one network and access point at the same time. One
+   radio, so both sit on the channel of the other network and share the air:
+   about half the speed. `bnw` and `net80211` do one role at a time today;
+   whether the microcode in use allows both is not checked. With a second
+   access point on a LAN port, the client mode should already do the same job
+   without that loss (not tested).
