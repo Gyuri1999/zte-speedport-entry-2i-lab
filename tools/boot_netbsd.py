@@ -6,16 +6,14 @@ Keychain (service "speedport-telnet"), or asked for if it is not there.
 Store it once with:
     security add-generic-password -a admin -s speedport-telnet -w
 """
-import getpass, socket, subprocess, sys, time
+import getpass, os, socket, subprocess, sys, time
 
 HOST, PORT, USER = "192.168.1.1", 23, "admin"
 SERVICE = "speedport-telnet"
-CMDS = [
-    ("cd /var", 10),
-    ("tftp -g -r spkboot.ko -l spkboot.ko 192.168.1.2 6969", 120),
-    ("tftp -g -r go.sh -l go.sh 192.168.1.2 6969", 30),
-    ("ls -l /var/spkboot.ko /var/go.sh", 10),
-]
+TFTP = "192.168.1.2 6969"
+LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FILES = ["spkboot.ko", "go.sh"]
+OUT = os.environ.get("TFTP_OUT", LAB + "/loader/tftp/out")
 
 def password():
     r = subprocess.run(["security", "find-generic-password", "-a", USER,
@@ -60,22 +58,58 @@ def expect(s, what, timeout, show=True):
             return buf
     sys.exit("\ntimeout waiting for %r" % (what,))
 
+def run(s, cmd, t):
+    s.sendall(cmd.encode() + b"\n")
+    return expect(s, [b"\n# "], t).decode("latin-1")
+
+def sent(name):
+    """sizes of this file that the TFTP server says it has delivered"""
+    try:
+        with open(os.path.join(OUT, "..", "sent.log")) as f:
+            return [int(l.split()[1]) for l in f if l.split()[0] == name]
+    except FileNotFoundError:
+        return []
+
+def fetch(s, name):
+    """
+    Get a file into /var and make sure all of it arrived.  Ask the TFTP
+    server, not the router: its "ls -l" shows a wrong size (always 10).
+    """
+    want = os.path.getsize(os.path.join(OUT, name))
+    for _ in range(3):
+        before = len(sent(name))
+        run(s, "rm -f /var/" + name, 10)
+        run(s, "tftp -g -r %s -l %s %s" % (name, name, TFTP), 120)
+        time.sleep(0.5)
+        if sent(name)[before:] == [want]:
+            print("\n%s: %d bytes delivered" % (name, want), flush=True)
+            return
+        print("\n%s was not delivered, trying again" % name, flush=True)
+        time.sleep(2)
+    sys.exit("\n%s did not arrive; NetBSD was not started, nothing changed.\n"
+             "Is tools/bench_tftpd.py running?" % name)
+
 def main():
     pw = password()
-    s = connect()
-    expect(s, [b"ogin:"], 30)
-    s.sendall(USER.encode() + b"\n")
-    expect(s, [b"assword:"], 15)
-    s.sendall(pw.encode() + b"\n")
-    buf = expect(s, [b"# ", b"ogin:", b"incorrect"], 20, show=False)
-    if b"# " not in buf:
-        sys.exit("login refused")
+    for attempt in range(3):
+        s = connect()
+        expect(s, [b"ogin:"], 30)
+        s.sendall(USER.encode() + b"\n")
+        expect(s, [b"assword:"], 15)
+        s.sendall(pw.encode() + b"\n")
+        buf = expect(s, [b"# ", b"ogin:", b"incorrect"], 20, show=False)
+        if b"# " in buf:
+            break
+        s.close()
+        print("\nthe router refused this password", flush=True)
+        if attempt == 2:
+            sys.exit("giving up; nothing changed")
+        # asked here, so that it never ends up on the shell's command line
+        pw = getpass.getpass("Router telnet password, again: ")
     print("logged in")
-    for cmd, t in CMDS:
-        s.sendall(cmd.encode() + b"\n")
-        buf = expect(s, [b"\n# "], t)
-        if b"timeout" in buf or b"No such file" in buf or b"error" in buf:
-            sys.exit("\nfailed: " + cmd)
+    run(s, "cd /var", 10)
+    for name in FILES:
+        fetch(s, name)
     s.sendall(b"sh /var/go.sh &\n")
     time.sleep(2)
     print("\nNetBSD is starting; watch the serial log.")

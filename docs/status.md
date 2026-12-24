@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 7 December 2026, kernel #77, branch commit `f2d3ed2f3`. The full
+State of 24 December 2026, kernel #80. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -10,24 +10,21 @@ log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 | Boot to the shell | works | works (#70, #71, #76) |
 | Settings from flash | work | work (#76) |
 | Ethernet link | works | comes up by itself (#76) |
-| Ethernet traffic | works | **none**: the switch counts frames in, forwards none |
-| Wi-Fi | works | **off**: a likely fix is in #77, not tested |
+| Ethernet traffic | works | **none** up to #79; fix in #80 |
+| Wi-Fi | works | **off**: a likely fix is in #77, not tested from flash |
 | Reboot | works | works |
 
-## Open: Ethernet after CFE
+## Ethernet after CFE: cause found, fix not yet tested from flash
 
-Known so far:
-
-- The switch has power, the links are up and the receive counters rise, but
-  no frame goes to another port or to the CPU. Frames the CPU sends are
-  counted as received by the switch and do not leave.
-- The switch and DMA registers looked at so far have the same values as in
-  the working state.
-- Of the SoC registers compared, the EPHY DLL bypass (`0x100050a8` bit 1) was
-  the one that brought the links up. `bcmeth` sets it now.
-- The switch configuration pages 0–5, 0x10, 0x30–0x32, 0x34 and 0x40 were
-  read in the bad state. Next step: read the same pages when started from
-  RAM and compare.
+- Bit `0x1000` of the switch register `0xa8` (`iudma_ctrl`) must be set.
+  The vendor driver sets it; ours did not, and worked only because the stock
+  Linux had left it set. CFE leaves it clear.
+- Shown on 24 December 2026 on a system started from RAM: with the bit
+  cleared every ping is lost, with the bit set again all are answered.
+- Kernel #80 sets it, with a few other steps of the vendor driver that were
+  missing (WAN port map, learning on the CPU port, class to queue map, EEE
+  times). It has not been started yet.
+- Do not write `0x3c` with 32 bits: the system froze right after that.
 
 ## Open: Wi-Fi after CFE
 

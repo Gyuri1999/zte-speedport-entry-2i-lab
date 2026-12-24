@@ -59,6 +59,9 @@ def send_file(addr, name):
         off += 512; blk += 1
         if len(chunk) < 512: break
     print(f"SENT {name}: {len(data)} bytes", flush=True)
+    # boot_netbsd.py reads this to know that the whole file was acknowledged
+    with open(os.path.join(base, "sent.log"), "a") as f:
+        f.write(f"{name} {len(data)}\n")
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); srv.bind((bind_ip, port))
 print(f"TFTPD on {bind_ip}:{port}  in={IN} out={OUT}", flush=True)

@@ -9,6 +9,7 @@ Python 3; the serial tools need `pyserial`.
 | `serial_term.py`, `sercmd.py` | serial console with a log; type one command and print the answer |
 | `serial_capture.py` | read-only serial capture |
 | `return_to_stock.py` | types `stock` at the first stage's prompt ([recovery](../docs/recovery.md)) |
+| `regdump.py` | saves the Ethernet switch registers and compares two states |
 | `dashboard_mock.py` | the web interface with sample data, without a router |
 | `wifispeed.py` | speed test served from the PC, for the Wi-Fi |
 | `dhcp_probe.py` | asks for a DHCP lease and shows the answer |
