@@ -29,8 +29,9 @@ leaves, the fault appears; set again, it is gone.
 - #80 sets the first, #81 the second, #82 the third. #80 started from flash
   had no Ethernet and no Wi-Fi reception; #82 started from flash has both
   (24 December 2026: 10 of 10 pings, web interface, 6 networks in a scan).
-- Still to test from flash: access point, WAN and NAT, a start after the power
-  was off, and running for hours.
+- A start after the power was off works too (24 December 2026): Ethernet, web
+  interface, settings from flash.
+- Still to test from flash: access point, WAN and NAT, and running for hours.
 - #82 also sets PCIe `0x4008` (0 after CFE, `0x80c80` after Linux) and the
   BAR1 byte order in `0x0188`. Their effect was not tested separately.
 - `bnw`: the chip's second register window is PCI configuration `0xac`, not
