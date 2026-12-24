@@ -72,7 +72,7 @@ The last line is close to what 802.11g can carry, at about half the CPU.
 |---|---|
 | VDSL / ADSL | closed vendor firmware |
 | Telephone ports | not attempted |
-| 802.11n | NetBSD's `net80211` has no HT |
+| 802.11n | [first step written](docs/wifi-11n.md), not yet run on the router |
 | USB | not attempted; the board has no known connector |
 | Second CPU thread | parked |
 

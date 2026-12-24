@@ -11,6 +11,7 @@ Python 3; the serial tools need `pyserial`.
 | `return_to_stock.py` | types `stock` at the first stage's prompt ([recovery](../docs/recovery.md)) |
 | `mkupdate.py` | makes the update file (`.spfw`) for the web interface; `build-all.sh`, step `update` |
 | `test_spupdate.py` | tests the router's flash writer on the PC: damaged files, power cut at every step |
+| `test_ht.py` | tests the 802.11n parts of the kernel on the PC: A-MSDU splitting, PLCP, L-SIG length |
 | `regdump.py` | saves the Ethernet switch registers and compares two states |
 | `dashboard_mock.py` | the web interface with sample data, without a router |
 | `wifispeed.py` | speed test served from the PC, for the Wi-Fi |
