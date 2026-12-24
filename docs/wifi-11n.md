@@ -128,4 +128,19 @@ The missing ones are not from the encryption: taken in turns, 120 pings each,
 11g rates gave 95, 802.11n with chip AES 94, 802.11n with software AES 96. A
 later run gave 100 of 100. The rate stayed at MCS 3 although half of the
 frames needed a retry, because the driver had no interrupts; see
-[status.md](status.md). Speed with 802.11n is still to be measured.
+[status.md](status.md). 
+Then with interrupts (see status.md), the phone next to the router, channel 6:
+
+- 60 pings at each of MCS 0, 2, 3, 4, 5, 6 and 7: none lost. Acknowledged at
+  the first try: 74-84 % at MCS 0, 58-65 % at MCS 4, 38-47 % at MCS 7.
+- UDP to the phone, 1400 bytes, 4 s each: 0.7 to 5.4 Mb/s, no clear gain from
+  a higher MCS, and the same at 11g rates (0.7 to 3.6). The CPU is about 90 %
+  idle and the transmit ring is full. In 5 s the chip made 3356 transmissions
+  for 1468 frames, and 1635 got no acknowledgement.
+
+So the retries limit the speed, not 802.11n. Their cause is not known yet;
+the next test is another channel.
+
+The rate control goes down when more than a third of the frames need a retry,
+so it settled at MCS 0 here. It should compare the expected throughput of the
+rates instead.

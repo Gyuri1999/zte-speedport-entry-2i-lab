@@ -23,10 +23,9 @@ value to `0x8314`; the stock kernel writes it to `0x940c` (mask at `0x9404`:
 `0x1ff` before, `0x1e1` after). Writing it by hand on the running #88 brought
 the first interrupt at once.
 
-Open: right after that the phone answered 16, 5 and 0 of 100 pings, also at
-11g rates, and then none. Before it had answered 100 of 100 once and lost 0
-to 35 % in other runs. Not known whether the phone's signal faded or the
-interrupts are the cause. #89 is built, not in flash; it also has
+Right after that the phone stopped answering pings, but this was its signal:
+next to the router it answered 93, 100 and 100 of 100 with the interrupts on.
+#89 is built, not in flash; it also has
 `hw.bnw0.rxdbm`, the signal of the last frame from a station.
 
 ## Network after CFE: solved in kernel #82
