@@ -111,3 +111,20 @@ and whether the transmit power table is right for the MCS rates.
 
 The parts that can run without the router:
 `python3 tools/test_ht.py /path/to/netbsd/src`.
+
+## Test of #88 with the phone (25 December 2026)
+
+The chip now encrypts 802.11n frames correctly. Pings answered out of 25:
+
+| | #87, chip AES | #88, chip AES |
+|---|---|---|
+| automatic (MCS 3) | not tested | 23, then 22 |
+| MCS 0 | 0 | 17 |
+| MCS 4 | 0 | 17 |
+| MCS 7 | not tested | 23 |
+
+The missing ones are not from the encryption: taken in turns, 120 pings each,
+11g rates gave 95, 802.11n with chip AES 94, 802.11n with software AES 96. A
+later run gave 100 of 100. The rate stayed at MCS 3 although half of the
+frames needed a retry, because the driver had no interrupts; see
+[status.md](status.md). Speed with 802.11n is still to be measured.

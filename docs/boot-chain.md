@@ -64,6 +64,7 @@ console is needed for the way back.
 | Switch cut off from the CPU's DMA | switch `0xa8` bit `0x1000` | `bcmeth.c` |
 | Switch's CPU port with link down | switch `0x0e` = `0x8b` | `bcmeth.c` |
 | PCIe devices not allowed to reach RAM | PCIe `0x40ac` = 1 | `bcmpcie.c` |
+| PCIe interrupts masked | write `0x1e` to PCIe `0x940c` | `bcmpcie.c`, since #89 |
 | PCIe core in reset, bridge blank | release, program buses and windows | `bcmpcie.c` |
 | Wi-Fi chip without address | write its BAR | `bcmpcie.c` |
 

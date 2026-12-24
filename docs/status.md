@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #86 in flash. The full
+State of 24 December 2026, kernel #88 in flash. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -13,6 +13,21 @@ log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 | Ethernet traffic | works | works (#82): ping, web interface |
 | Wi-Fi | works | works (#82): access point with a phone |
 | Reboot | works | works |
+
+## Wi-Fi without interrupts from flash: found with #88, fix in #89
+
+Every kernel started from flash (#82 to #88) ran the Wi-Fi without
+interrupts: `vmstat -iv` showed 0 for irq 36. The driver then polls every
+clock tick, and its rate control does not run. `bcmpcie.c` wrote the unmask
+value to `0x8314`; the stock kernel writes it to `0x940c` (mask at `0x9404`:
+`0x1ff` before, `0x1e1` after). Writing it by hand on the running #88 brought
+the first interrupt at once.
+
+Open: right after that the phone answered 16, 5 and 0 of 100 pings, also at
+11g rates, and then none. Before it had answered 100 of 100 once and lost 0
+to 35 % in other runs. Not known whether the phone's signal faded or the
+interrupts are the cause. #89 is built, not in flash; it also has
+`hw.bnw0.rxdbm`, the signal of the last frame from a station.
 
 ## Network after CFE: solved in kernel #82
 
