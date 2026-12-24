@@ -2,7 +2,13 @@
 
 State on 24 December 2026: **steps 1 and 2 are written and build (kernel #86),
 and their parts were tested on a computer. #86 starts from flash on the router
-with 802.11n on; no device has joined with it yet.** Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
+with 802.11n on, but it is not usable yet** (24 December 2026): a phone joins
+with 802.11n and its frames arrive (MCS 0-7, Block Ack agreed), yet it acts as if it
+never got the frames sent to it at an MCS, although it acknowledges them (MCS 0:
+182 of 184 acknowledged at once, 0 of 20 pings answered). With `htmcs=7`, where
+most frames fall back to 6 Mb/s 11g, 7 of 15 pings came back. Cause not known.
+Use `hw.bnw0.ht=0` until then; it acts when a station associates.
+**This is what was planned:** Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
 The
 code is on the NetBSD branch `speedport-11n`, not in the patches of this
 repository.
