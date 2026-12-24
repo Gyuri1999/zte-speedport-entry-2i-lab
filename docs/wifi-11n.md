@@ -1,8 +1,8 @@
 # 802.11n: plan and state
 
 State on 24 December 2026: **steps 1 and 2 are written and build (kernel #86),
-and their parts were tested on a computer. Nothing of it has run on the router
-yet.** Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
+and their parts were tested on a computer. #86 starts from flash on the router
+with 802.11n on; no device has joined with it yet.** Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
 The
 code is on the NetBSD branch `speedport-11n`, not in the patches of this
 repository.

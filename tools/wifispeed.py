@@ -32,4 +32,4 @@ class H(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length', 0))
         while n > 0: n -= len(self.rfile.read(min(n, 65536)))
         self.send_response(204); self.send_header('Content-Length','0'); self.end_headers()
-http.server.ThreadingHTTPServer(('192.168.1.2', 8080), H).serve_forever()
+http.server.ThreadingHTTPServer((sys.argv[1] if len(sys.argv) > 1 else '192.168.1.2', 8080), H).serve_forever()

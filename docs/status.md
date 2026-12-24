@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #82. The full
+State of 24 December 2026, kernel #86 in flash. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -51,7 +51,7 @@ leaves, the fault appears; set again, it is gone.
 - Do not write switch `0x3c` with 32 bits: the system froze right after
   that. Use `hw.bcmeth0.poke` (page << 16 | register << 8 | value).
 
-## Update from the web interface (#83, not installed yet)
+## Update (in flash since #83)
 
 - On a PC, with a file as the flash: an update, a second one on top, one after
   an interrupted one; 11 kinds of wrong file, a damaged stock slot and a bad
@@ -62,8 +62,21 @@ leaves, the fault appears; set again, it is gone.
   result, read back and put in place of slot 1 in a copy of the flash, passes
   the boot checks. The web interface answered within 0.04 s meanwhile and 89
   of 90 pings to the Internet came back.
-- The page was used with the mock server only.
-- Not done: writing the real slot 1 with it.
+- Slot 1 for real (24 December 2026), with `spupdate` from the serial console:
+  #82 wrote #83, and #83 wrote #86. Both times slot 1 read back over the
+  network held the file byte for byte and passed the boot checks, and the
+  router started the new version by itself; the web interface answered about
+  40 s after `reboot`. WAN and access point came up.
+- The page was used with the mock server only; a real update through it is
+  not done yet.
+
+## Long run from flash
+
+#82 ran for about 3 h 20 min without a restart or a loss of memory, with little
+traffic. In 90 rounds, one a minute, the router answered all 270 pings and the
+web interface all 90 requests; 3 of 270 pings to the Internet were lost. The
+measurement stopped early because the Mac restarted. A longer run is still to
+be done.
 
 ## Tested on the router
 
