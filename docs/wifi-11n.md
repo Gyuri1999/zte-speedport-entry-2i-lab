@@ -138,9 +138,16 @@ Then with interrupts (see status.md), the phone next to the router, channel 6:
   idle and the transmit ring is full. In 5 s the chip made 3356 transmissions
   for 1468 frames, and 1635 got no acknowledgement.
 
-So the retries limit the speed, not 802.11n. Their cause is not known yet;
-the next test is another channel.
+So the retries limit the speed, not 802.11n. Channel 11 gave the same: 79, 60
+and 49 % at the first try for MCS 0, 4 and 7, and 1.7 to 5.9 Mb/s. The chip
+saw about 700 frames a second of others there. With 1400 byte frames 47 % of
+the transmissions failed at MCS 0 (1.9 ms each) but 31 % at MCS 7, so frames
+that take long are hit most. That fits bursts of interference (neighbours,
+Bluetooth) and not a bad transmitter, but it is not proven. Next test: the
+same with the phone's Bluetooth off.
 
-The rate control goes down when more than a third of the frames need a retry,
-so it settled at MCS 0 here. It should compare the expected throughput of the
-rates instead.
+AMRR goes down when more than a third of the frames need a retry, so it
+settled at MCS 0, the worst choice in such air. Kernel #91 instead tries the
+neighbour rates with every 16th frame and takes the one with the best product
+of speed and success. `python3 tools/test_htrate.py /path/to/netbsd/src` runs it
+against made-up channels. **#91 is built, not yet run on the router.**

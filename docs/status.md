@@ -25,7 +25,7 @@ the first interrupt at once.
 
 Right after that the phone stopped answering pings, but this was its signal:
 next to the router it answered 93, 100 and 100 of 100 with the interrupts on.
-#89 is built, not in flash; it also has
+#91 has the fix and is built, not in flash; it also has
 `hw.bnw0.rxdbm`, the signal of the last frame from a station.
 
 ## Network after CFE: solved in kernel #82
