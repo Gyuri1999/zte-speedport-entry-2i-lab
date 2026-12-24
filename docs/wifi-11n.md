@@ -8,15 +8,18 @@ never got the frames sent to it at an MCS, although it acknowledges them (MCS 0:
 182 of 184 acknowledged at once, 0 of 20 pings answered). With `htmcs=7`, where
 most frames fall back to 6 Mb/s 11g, 7 of 15 pings came back. Cause not known.
 Use `hw.bnw0.ht=0` until then; it acts when a station associates.
-**This is what was planned:** Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
+
+Kernel #87 (built, not run yet) starts with 802.11n off and has
+`hw.bnw0.httest` to find the cause: 1 sends to 802.11n stations at 24 Mb/s 11g,
+2 encrypts for them in software instead of the chip, 3 both. Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
 The
 code is on the NetBSD branch `speedport-11n`, not in the patches of this
 repository.
 
 | Step | What | State |
 | --- | --- | --- |
-| 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | written, not run on the router |
-| 2 | A-MPDU reception: Block ACK agreement, reordering | written, not run on the router |
+| 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | on the router: reception works, transmission does not |
+| 2 | A-MPDU reception: Block ACK agreement, reordering | on the router: agreed and frames in order; speed not measured |
 | 3 | A-MPDU transmission; the largest gain for downloads | not started |
 | 4 | two streams, MCS 8-15 | not started |
 | 5 | 40 MHz, as an option | not started |
