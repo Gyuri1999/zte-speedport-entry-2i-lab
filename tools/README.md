@@ -12,6 +12,7 @@ Python 3; the serial tools need `pyserial`.
 | `mkupdate.py` | makes the update file (`.spfw`) for the web interface; `build-all.sh`, step `update` |
 | `test_spupdate.py` | tests the router's flash writer on the PC: damaged files, power cut at every step |
 | `test_ht.py` | tests the 802.11n parts of the kernel on the PC: A-MSDU splitting, headers, A-MPDU reordering |
+| `test_htrate.py` | runs the 802.11n rate control of the driver against made-up channels |
 | `regdump.py` | saves the Ethernet switch registers and compares two states |
 | `dashboard_mock.py` | the web interface with sample data, without a router |
 | `wifispeed.py` | speed test served from the PC, for the Wi-Fi |
