@@ -12,9 +12,10 @@ which does the same for the ZTE ZXHN H108N.
 
 > **Status:** everything below works when NetBSD is started from the running
 > stock firmware, with nothing written to its flash partitions. Starting
-> NetBSD **from flash** now gives Ethernet, the web interface and Wi-Fi
-> reception as well; access point and routing have not been tried from
-> there yet. It is not ready for permanent use. See [docs/status.md](docs/status.md).
+> NetBSD **from flash** now gives Ethernet, the web interface, routing and
+> the Wi-Fi access point as well; a run of many hours is being tested, and
+> updating from the web interface is written but not used on a real slot
+> yet. It is not ready for permanent use. See [docs/status.md](docs/status.md).
 
 ## What it does
 

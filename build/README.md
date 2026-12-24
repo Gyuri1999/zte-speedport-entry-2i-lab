@@ -12,7 +12,7 @@ WORK=/path/to/case-sensitive/dir sh build/build-all.sh
 | Variable | Default | |
 |---|---|---|
 | `WORK` | `./nb` | build directory, case-sensitive |
-| `STEPS` | `src tools dist kernel ramdisk loader` | run only some of them |
+| `STEPS` | `src tools dist kernel ramdisk loader` | run only some of them; `update` is extra |
 | `BNWFWDIR` | `$WORK/bnw-firmware` | Wi-Fi firmware ([building.md](../docs/building.md)) |
 | `JOBS` | number of CPUs | |
 | `FORK_URL`, `BRANCH` | the fork above | |
@@ -22,6 +22,15 @@ After a change in the kernel only:
 ```sh
 WORK=... STEPS="kernel loader" sh build/build-all.sh
 ```
+
+The update file for the web interface, `$WORK/out/speedport-N.spfw`
+([installing.md](../docs/installing.md#updating)); needs `xz`'s liblzma:
+
+```sh
+WORK=... STEPS="kernel ramdisk loader update" sh build/build-all.sh
+```
+
+Every kernel step gives the next build number N.
 
 Logs are in `$WORK/out/`.
 

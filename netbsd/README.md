@@ -2,9 +2,9 @@
 
 Four patches against the `netbsd-11` branch of NetBSD, base commit
 `bd093258827718678b6429ea385e8918c673db29`. Together they give exactly the
-tree of `speedport-bcm63381` at commit `5f9c26996` in the fork
+tree of `speedport-bcm63381` at commit `fcd221cfb` in the fork
 [`Gyuri1999/src`](https://github.com/Gyuri1999/src/tree/speedport-bcm63381),
-which has the same work as 67 separate commits. Development happens there;
+which has the same work as 68 separate commits. Development happens there;
 the patches are a snapshot.
 
 | Patch | What it adds |
@@ -40,6 +40,7 @@ Kernel configurations: `BCM63381`, and `BCM63381_MD` with its root in memory.
 |---|---|
 | `rc.router`, `router.conf` | turn the settings into a running router |
 | `spwebd` | web server, JSON API and the page (`spwebd.html`) |
+| `spupdate` | checks an update file and writes it to flash slot 1 |
 | `spdhcpd`, `spdnsd` | DHCP server, DNS forwarder with block lists |
 | `spmqtt` | state to an MQTT broker |
 | `hostapd`, `wpa_supplicant` | small builds of the NetBSD ones |

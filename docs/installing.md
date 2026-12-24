@@ -33,10 +33,10 @@ brings the stock firmware back.
 
 ## From flash (in progress)
 
-**Not for permanent use yet:** Ethernet and Wi-Fi reception work since kernel
-#82, but access point and routing have not been tried in this state
-([status.md](status.md)). These are the steps used for development. They
-write slot 1, and nothing else.
+**Not for permanent use yet:** the network works since kernel #82, but a run
+of many hours is still being tested ([status.md](status.md)). These are the
+steps for the first installation. They write slot 1, and nothing else. From
+#83 on, the web interface does it ([Updating](#updating)).
 
 Before the first write:
 
@@ -63,3 +63,33 @@ dd if=/tmp/head.bin of=/dev/nand0 bs=2048 seek=27200 count=64
 
 Read block 425 back, compare, `reboot`. The order matters: with the head
 missing, CFE ignores slot 1 and starts the stock firmware.
+
+## Updating
+
+For a router that already runs #83 or later. **Not yet used on slot 1 of a
+real router** ([status.md](status.md) says what was tested).
+
+1. Build the file: `STEPS="kernel ramdisk loader update"`, see
+   [build/README.md](../build/README.md). With the Wi-Fi firmware in it, the
+   file is for your own router only; do not pass it on.
+2. Web interface → Ρυθμίσεις → Αναβάθμιση: choose the `.spfw` file, press
+   «Έλεγχος αρχείου», compare the version, press «Εγκατάσταση και
+   επανεκκίνηση». It takes about two minutes. Keep the power on.
+
+What the router does:
+
+1. checks the file: sums, board, and that it unpacks to a system CFE can start;
+2. reads the stock firmware in slot 0 and checks its CRCs, so that there is a
+   way back;
+3. looks for bad blocks where it will write;
+4. erases the version head of slot 1 (block 425);
+5. writes the system and reads every block back;
+6. writes the new head, and the page restarts the router.
+
+Settings are in other blocks and stay. If the power goes between 4 and 6, CFE
+starts the stock firmware; start NetBSD from RAM as above and update again. If
+an error is shown instead, the running system goes on: leave the power on and
+try again.
+
+The sums find damage. They are not a signature: anybody with the password of
+the web interface can install any system.

@@ -269,10 +269,10 @@ index 000000000..92bf8fc6e
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/list b/distrib/evbmips/bcm63381ramdisk/list
 new file mode 100644
-index 000000000..24b980420
+index 000000000..786aa0913
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/list
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,106 @@
 +#	$NetBSD$
 +
 +SRCDIRS	bin sbin usr.bin usr.sbin
@@ -338,6 +338,7 @@ index 000000000..24b980420
 +PROG	usr/sbin/spdhcpd
 +PROG	usr/sbin/spdnsd
 +PROG	usr/sbin/spwebd
++PROG	usr/sbin/spupdate
 +PROG	usr/sbin/spmqtt
 +PROG	usr/sbin/hostapd
 +PROG	usr/sbin/wpa_supplicant
@@ -359,6 +360,7 @@ index 000000000..24b980420
 +SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
 +SPECIAL	spmqtt		srcdir	distrib/evbmips/bcm63381ramdisk/spmqtt
 +SPECIAL	spwebd		srcdir	distrib/evbmips/bcm63381ramdisk/spwebd
++SPECIAL	spupdate	srcdir	distrib/evbmips/bcm63381ramdisk/spupdate
 +SPECIAL	tcpdump		srcdir	external/bsd/tcpdump/bin
 +SPECIAL	wpa_supplicant	srcdir	distrib/evbmips/bcm63381ramdisk/wpa_supplicant
 +SPECIAL	hostapd		srcdir	distrib/evbmips/bcm63381ramdisk/hostapd
@@ -2923,12 +2925,607 @@ index 000000000..2bedf070c
 +	}
 +	return 0;
 +}
+diff --git a/distrib/evbmips/bcm63381ramdisk/spupdate/Makefile b/distrib/evbmips/bcm63381ramdisk/spupdate/Makefile
+new file mode 100644
+index 000000000..8b02d18c4
+--- /dev/null
++++ b/distrib/evbmips/bcm63381ramdisk/spupdate/Makefile
+@@ -0,0 +1,10 @@
++#	$NetBSD$
++
++PROG=	spupdate
++MAN=
++BINDIR=	/usr/sbin
++WARNS=	5
++LDADD+=	-llzma -lz
++DPADD+=	${LIBLZMA} ${LIBZ}
++
++.include <bsd.prog.mk>
+diff --git a/distrib/evbmips/bcm63381ramdisk/spupdate/spupdate.c b/distrib/evbmips/bcm63381ramdisk/spupdate/spupdate.c
+new file mode 100644
+index 000000000..f55ac2e61
+--- /dev/null
++++ b/distrib/evbmips/bcm63381ramdisk/spupdate/spupdate.c
+@@ -0,0 +1,573 @@
++/*	$NetBSD$	*/
++
++/*
++ * spupdate: put a new NetBSD into flash slot 1 of the Speedport Entry 2i.
++ *
++ *	spupdate check FILE		print what FILE is, or what is wrong
++ *	spupdate write FILE STATE	install it, progress in STATE
++ *	spupdate next			what the next start will run
++ *
++ * The running system lives in RAM, so its place in flash can be written
++ * while it works.  Only slot 1 (blocks 288 to 425) is written; the boot
++ * loader and the stock firmware in slot 0 are read, never written, and
++ * bcmnand refuses to write them anyway.
++ *
++ * Slot 1 is started by CFE only when its version head (block 425) and the
++ * two CRCs in it are right.  So the order is: check the file, check that
++ * the stock firmware could start, erase the head, write and compare the
++ * kernel, and last write the head.  Whenever the power goes in between,
++ * CFE starts the stock firmware.
++ *
++ * FILE (tools/mkupdate.py), numbers big-endian, header of 512 bytes:
++ *	  0  "SPFWUPD1"
++ *	  8  size of the header, size of the rest
++ *	 16  SHA-256 of the rest
++ *	 48  board name[32], 80 version[64], 144 date[32]
++ *	480  SHA-256 of the first 480 bytes
++ *	512  what CFE unpacks: load address, entry, size, LZMA stream
++ * The sums find damage, they are not a signature.
++ */
++
++#include <sys/types.h>
++#include <sys/param.h>
++#ifndef SIM
++#include <sys/sysctl.h>
++#endif
++
++#include <err.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <lzma.h>
++#include <signal.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <zlib.h>
++
++#ifdef SIM		/* tools/test_spupdate.py: a file as the flash */
++#include <CommonCrypto/CommonDigest.h>
++#define SHA256_CTX	CC_SHA256_CTX
++#define SHA256_Init	CC_SHA256_Init
++#define SHA256_Update(c, p, n)	CC_SHA256_Update(c, p, (CC_LONG)(n))
++#define SHA256_Final	CC_SHA256_Final
++#define FLASH_DEV	getenv("SIM_FLASH")
++#else
++#include <sha2.h>
++#define FLASH_DEV	"/dev/nand0"
++#endif
++
++#define BOARD		"speedport-entry-2i"
++#define HDRSIZE		512
++#define MAXFILE		(6 * 1024 * 1024)
++
++#define PAGE		2048
++#define BLOCK		131072
++#define SLOT0		0x00f00000u
++#define SLOT1		0x02400000u
++#define KOFF		0x20u		/* container, after the magic */
++#define FSOFF		0x1a0000u
++#define FSLEN		0xf80000u
++#define HEADOFF		0x1120000u
++#define HEADBLK(slot)	((int)(((slot) + HEADOFF) / BLOCK))
++#define LOADADDR	0x80010000u
++#define MAXUNPACK	0x1700000u	/* CFE's limit */
++
++static const uint8_t kmagic[16] = {
++	0x33, 0x33, 0x33, 0x33, 0xcc, 0xcc, 0xcc, 0xcc,
++	0x88, 0x88, 0x88, 0x88, 0xdd, 0xdd, 0xdd, 0xdd
++};
++static const uint8_t hmagic[16] = {
++	0x33, 0x33, 0x33, 0x33, 0x66, 0x66, 0x66, 0x66,
++	0x99, 0x99, 0x99, 0x99, 0xcc, 0xcc, 0xcc, 0xcc
++};
++
++static int flash = -1;
++static const char *statefile;
++static bool head_gone;		/* slot 1 does not start at the moment */
++
++static uint32_t
++get32(const uint8_t *p)
++{
++	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
++	    (uint32_t)p[2] << 8 | p[3];
++}
++
++static void
++put32(uint8_t *p, uint32_t v)
++{
++	p[0] = (uint8_t)(v >> 24);
++	p[1] = (uint8_t)(v >> 16);
++	p[2] = (uint8_t)(v >> 8);
++	p[3] = (uint8_t)v;
++}
++
++/* ---- progress ---- */
++
++static void
++state(const char *step, int pct, const char *error)
++{
++	char tmp[1024];
++	FILE *f;
++
++	if (statefile == NULL)
++		return;
++	snprintf(tmp, sizeof(tmp), "%s.new", statefile);
++	if ((f = fopen(tmp, "w")) == NULL)
++		return;
++	fprintf(f, "step=%s\npct=%d\n", step, pct);
++	if (error != NULL)
++		fprintf(f, "error=%s\nold=%s\n", error,
++		    head_gone ? "gone" : "kept");
++	if (fclose(f) == 0)
++		(void)rename(tmp, statefile);
++}
++
++static void slot1_writable(int);
++
++static void __attribute__((__noreturn__))
++fail(const char *what)
++{
++	int e = errno;
++
++	slot1_writable(0);
++	state("error", 0, what);
++	fprintf(stderr, "spupdate: %s (%s)\n", what, strerror(e));
++	exit(1);
++}
++
++/* ---- flash ---- */
++
++/*
++ * WINDOW (hardware test): the blocks that would be written are moved to
++ * the test window of bcmnand, so that everything runs but slot 1 stays.
++ */
++static int
++place(int block)
++{
++#ifdef WINDOW
++	if (block >= 288 && block < 288 + 56)
++		return block - 288 + 898;
++	if (block == 425)
++		return 958;
++#endif
++	return block;
++}
++
++#ifdef SIM
++/* the power goes, or a write fails, at the n-th page or erase */
++static void
++sim_event(void)
++{
++	static int n;
++	const char *s;
++
++	n++;
++	if ((s = getenv("SIM_CUT")) != NULL && atoi(s) == n)
++		_exit(99);
++}
++#endif
++
++static void
++slot1_writable(int on)
++{
++#if !defined(SIM) && !defined(WINDOW)
++	if (sysctlbyname("hw.bcmnand.slot1", NULL, NULL, &on, sizeof(on)) < 0
++	    && on)
++		fail("device");
++#else
++	(void)on;
++#endif
++}
++
++static bool
++flash_read(uint8_t *buf, int block)
++{
++	return pread(flash, buf, BLOCK, (off_t)place(block) * BLOCK) == BLOCK;
++}
++
++static bool
++may_write(int block)
++{
++	return block >= (int)(SLOT1 / BLOCK) && block <= HEADBLK(SLOT1);
++}
++
++static bool
++flash_erase(int block)
++{
++	static uint8_t buf[BLOCK];
++
++	if (!may_write(block))
++		return false;
++#ifdef SIM
++	sim_event();
++	memset(buf, 0xff, sizeof(buf));
++	if (pwrite(flash, buf, BLOCK, (off_t)block * BLOCK) != BLOCK)
++		return false;
++#else
++	int b = place(block);
++
++	if (sysctlbyname("hw.bcmnand.erase", NULL, NULL, &b, sizeof(b)) < 0)
++		return false;
++#endif
++	if (!flash_read(buf, block))
++		return false;
++	for (size_t i = 0; i < BLOCK; i++)
++		if (buf[i] != 0xff)
++			return false;
++	return true;
++}
++
++/* erase, write, read back and compare; a second try after a failure */
++static bool
++flash_write(int block, const uint8_t *data)
++{
++	static uint8_t buf[BLOCK];
++	int try;
++	size_t off;
++
++	if (!may_write(block))
++		return false;
++	for (try = 0; try < 2; try++) {
++		if (!flash_erase(block))
++			continue;
++		for (off = 0; off < BLOCK; off += PAGE) {
++#ifdef SIM
++			sim_event();
++#endif
++			if (pwrite(flash, data + off, PAGE,
++			    (off_t)place(block) * BLOCK + (off_t)off) != PAGE)
++				break;
++		}
++		if (off == BLOCK && flash_read(buf, block) &&
++		    memcmp(buf, data, BLOCK) == 0)
++			return true;
++	}
++	return false;
++}
++
++/*
++ * CFE reads the blocks of a slot one after the other, so a bad block in
++ * the part to be written cannot be stepped over.  The maker marks one in
++ * the first spare byte of its first or second page.
++ */
++static bool
++block_bad(int block)
++{
++#ifdef SIM
++	const char *s = getenv("SIM_BAD");
++
++	return s != NULL && atoi(s) == block;
++#else
++	uint8_t p[2112 * 2];
++	int fd, b = place(block);
++	ssize_t n;
++
++	if ((fd = open(FLASH_DEV "o", O_RDONLY)) < 0)
++		fail("device");
++	n = pread(fd, p, sizeof(p), (off_t)b * 64 * 2112);
++	close(fd);
++	return n != (ssize_t)sizeof(p) || p[2048] != 0xff ||
++	    p[2112 + 2048] != 0xff;
++#endif
++}
++
++/* CRC of len bytes at a flash address */
++static bool
++flash_crc(uint32_t addr, uint32_t len, uint32_t *crc, const char *step,
++    int p0, int p1)
++{
++	static uint8_t buf[BLOCK];
++	uint32_t done = 0, off, n;
++	uLong c = crc32(0, NULL, 0);
++
++	while (done < len) {
++		off = (addr + done) % BLOCK;
++		n = MIN(BLOCK - off, len - done);
++		if (!flash_read(buf, (int)((addr + done) / BLOCK)))
++			return false;
++		c = crc32(c, buf + off, n);
++		done += n;
++		state(step, p0 + (int)((uint64_t)(p1 - p0) * done / len),
++		    NULL);
++	}
++	*crc = (uint32_t)c;
++	return true;
++}
++
++/* a version head that CFE would accept for this slot */
++static bool
++head_ok(const uint8_t *h, uint32_t slot)
++{
++	return memcmp(h + 0xc4, hmagic, 16) == 0 &&
++	    crc32(crc32(0, NULL, 0), h, 0x1fc) == get32(h + 0x1fc) &&
++	    get32(h + 0xb8) == 0 && get32(h + 0x1f0) == slot;
++}
++
++/* ---- the file ---- */
++
++static uint8_t *file;		/* header and the rest */
++static uint32_t paylen;
++
++static void
++printstr(char *out, size_t size, const uint8_t *in, size_t len)
++{
++	/* only what is safe to show in the dashboard */
++	size_t i;
++
++	for (i = 0; i < len && i + 1 < size && in[i] != '\0'; i++)
++		out[i] = in[i] >= 0x20 && in[i] < 0x7f && in[i] != '"' &&
++		    in[i] != '\\' && in[i] != '<' ? (char)in[i] : '?';
++	out[i] = '\0';
++}
++
++static bool
++sum_ok(const uint8_t *p, size_t len, const uint8_t *want)
++{
++	uint8_t md[32];
++	SHA256_CTX c;
++
++	SHA256_Init(&c);
++	SHA256_Update(&c, p, len);
++	SHA256_Final(md, &c);
++	return memcmp(md, want, 32) == 0;
++}
++
++/* unpack it as CFE will, and look at the result */
++static bool
++unpack_ok(const uint8_t *in, size_t inlen)
++{
++	static uint8_t out[65536];
++	uint8_t first[16];
++	uint64_t total = 0;
++	lzma_stream s = LZMA_STREAM_INIT;
++	lzma_ret r;
++	size_t n;
++
++	/* properties, dictionary and size, as the stock kernel has them */
++	if (inlen < 13 || in[0] != 0x6d ||
++	    memcmp(in + 1, "\x00\x00\x40\x00", 4) != 0 ||
++	    memcmp(in + 9, "\0\0\0\0", 4) != 0)
++		return false;
++	if (lzma_alone_decoder(&s, 32 << 20) != LZMA_OK)
++		return false;
++	s.next_in = in;
++	s.avail_in = inlen;
++	do {
++		s.next_out = out;
++		s.avail_out = sizeof(out);
++		r = lzma_code(&s, LZMA_FINISH);
++		n = sizeof(out) - s.avail_out;
++		if (total == 0 && n >= sizeof(first))
++			memcpy(first, out, sizeof(first));
++		total += n;
++	} while (r == LZMA_OK && total <= MAXUNPACK && n > 0);
++	n = s.avail_in;
++	lzma_end(&s);
++	return r == LZMA_STREAM_END && n == 0 && total >= 65536 &&
++	    total <= MAXUNPACK && total == ((uint32_t)in[5] |
++	    (uint32_t)in[6] << 8 | (uint32_t)in[7] << 16 |
++	    (uint32_t)in[8] << 24) &&
++	    memcmp(first + 8, "SPB1", 4) == 0 && get32(first + 12) == total;
++}
++
++static const char *
++file_load(const char *path)
++{
++	char board[33];
++	uint8_t *p;
++	ssize_t n;
++	size_t len = 0;
++	int fd;
++
++	if ((fd = open(path, O_RDONLY)) < 0)
++		return "nofile";
++	if ((file = malloc(MAXFILE + 1)) == NULL) {
++		close(fd);
++		return "memory";
++	}
++	while (len < MAXFILE + 1 &&
++	    (n = read(fd, file + len, MAXFILE + 1 - len)) > 0)
++		len += (size_t)n;
++	close(fd);
++	if (len > MAXFILE)
++		return "size";
++	if (len < HDRSIZE + 1024 || memcmp(file, "SPFWUPD1", 8) != 0 ||
++	    get32(file + 8) != HDRSIZE)
++		return "format";
++	if (!sum_ok(file, 480, file + 480))
++		return "sum";
++	printstr(board, sizeof(board), file + 48, 32);
++	if (strcmp(board, BOARD) != 0)
++		return "board";
++	paylen = get32(file + 12);
++	if (paylen != len - HDRSIZE)
++		return "short";
++	p = file + HDRSIZE;
++	if (!sum_ok(p, paylen, file + 16))
++		return "sum";
++	if (get32(p) != LOADADDR || get32(p + 4) != LOADADDR ||
++	    get32(p + 8) != paylen - 12 || !unpack_ok(p + 12, paylen - 12))
++		return "content";
++	return NULL;
++}
++
++static int
++cmd_check(const char *path)
++{
++	char v[65], d[33];
++	const char *bad;
++
++	if ((bad = file_load(path)) != NULL) {
++		printf("error=%s\n", bad);
++		return 1;
++	}
++	printstr(v, sizeof(v), file + 80, 64);
++	printstr(d, sizeof(d), file + 144, 32);
++	printf("version=%s\ndate=%s\nsize=%u\n", v, d,
++	    (unsigned)(paylen + HDRSIZE));
++	return 0;
++}
++
++/* ---- write ---- */
++
++static int
++cmd_write(const char *path)
++{
++	static uint8_t head[BLOCK], buf[BLOCK];
++	uint32_t klen, crc, fscrc, off, n;
++	const char *bad;
++	int blocks, first = SLOT1 / BLOCK, i;
++
++	state("check", 0, NULL);
++	if ((bad = file_load(path)) != NULL)
++		fail(bad);
++	klen = KOFF + paylen;
++	blocks = (int)howmany(klen, BLOCK);
++	if (first + blocks > HEADBLK(SLOT1))
++		fail("size");
++	if ((flash = open(FLASH_DEV, O_RDWR)) < 0)
++		fail("device");
++
++	/* 1. the stock firmware must be able to start if this stops */
++	state("fallback", 2, NULL);
++	if (!flash_read(head, HEADBLK(SLOT0)) || !head_ok(head, SLOT0) ||
++	    !flash_read(buf, SLOT0 / BLOCK) ||
++	    memcmp(buf, kmagic, sizeof(kmagic)) != 0 ||
++	    get32(head + 0x34) > FSOFF || get32(head + 0x38) != KOFF ||
++	    get32(head + 0x40) != FSLEN || get32(head + 0x44) != FSOFF)
++		fail("fallback");
++	if (!flash_crc(SLOT0 + KOFF, get32(head + 0x34), &crc, "fallback",
++	    2, 5) || crc != get32(head + 0x3c) ||
++	    !flash_crc(SLOT0 + FSOFF, FSLEN, &crc, "fallback", 5, 38) ||
++	    crc != get32(head + 0x48))
++		fail("fallback");
++
++	/* 2. no bad block where we write */
++	for (i = 0; i < blocks; i++)
++		if (block_bad(first + i))
++			fail("badblock");
++	if (block_bad(HEADBLK(SLOT1)))
++		fail("badblock");
++
++	/* 3. slot 1 stops being a choice for CFE */
++	slot1_writable(1);
++	state("write", 40, NULL);
++	head_gone = true;
++	if (!flash_erase(HEADBLK(SLOT1)) && !flash_erase(HEADBLK(SLOT1)))
++		fail("erase");
++
++	/* 4. the kernel: magic, zeros up to KOFF, the container, ff */
++	for (i = 0, off = 0; i < blocks; i++, off += BLOCK) {
++		memset(buf, 0xff, BLOCK);
++		if (i == 0) {
++			memset(buf, 0, KOFF);
++			memcpy(buf, kmagic, sizeof(kmagic));
++			n = MIN(paylen, BLOCK - KOFF);
++			memcpy(buf + KOFF, file + HDRSIZE, n);
++		} else {
++			n = MIN(klen - off, BLOCK);
++			memcpy(buf, file + HDRSIZE + off - KOFF, n);
++		}
++		if (!flash_write(first + i, buf))
++			fail("write");
++		state("write", 40 + 22 * (i + 1) / blocks, NULL);
++	}
++
++	/*
++	 * 5. what is in flash now: the kernel against the file, and the
++	 * CRC of the file system area.  Our kernel runs on into that area
++	 * and nobody mounts it, but CFE compares its CRC.
++	 */
++	if (!flash_crc(SLOT1 + KOFF, paylen, &crc, "verify", 62, 67) ||
++	    crc != crc32(crc32(0, NULL, 0), file + HDRSIZE, paylen))
++		fail("verify");
++	if (!flash_crc(SLOT1 + FSOFF, FSLEN, &fscrc, "verify", 67, 97))
++		fail("verify");
++
++	/*
++	 * 6. the head, made from the one of slot 0: the two stock heads
++	 * differ only in the slot address and the CRC.  The larger number
++	 * makes CFE take this slot first.
++	 */
++	put32(head + 0x34, paylen);
++	put32(head + 0x38, KOFF);
++	put32(head + 0x3c, crc);
++	put32(head + 0x40, FSLEN);
++	put32(head + 0x44, FSOFF);
++	put32(head + 0x48, fscrc);
++	put32(head + 0xf0, HEADOFF);
++	put32(head + 0x1e8, SLOT0);
++	put32(head + 0x1ec, SLOT1);
++	put32(head + 0x1f0, SLOT1);
++	put32(head + 0x1f4, get32(head + 0x1f4) + 1);
++	put32(head + 0x1fc, (uint32_t)crc32(crc32(0, NULL, 0), head, 0x1fc));
++	if (!head_ok(head, SLOT1))
++		fail("head");
++	state("head", 98, NULL);
++	if (!flash_write(HEADBLK(SLOT1), head))
++		fail("write");
++	head_gone = false;
++	slot1_writable(0);
++	close(flash);
++	state("done", 100, NULL);
++	return 0;
++}
++
++/* netbsd: slot 1 holds a system that is not the stock one */
++static int
++cmd_next(void)
++{
++	static uint8_t h0[BLOCK], h1[BLOCK];
++	const char *what = "unknown";
++
++	if ((flash = open(FLASH_DEV, O_RDONLY)) >= 0 &&
++	    flash_read(h0, HEADBLK(SLOT0)) && flash_read(h1, HEADBLK(SLOT1)))
++		what = head_ok(h1, SLOT1) &&
++		    get32(h1 + 0x3c) != get32(h0 + 0x3c) ? "netbsd" : "stock";
++	printf("%s\n", what);
++	return 0;
++}
++
++int
++main(int argc, char **argv)
++{
++	if (argc == 3 && strcmp(argv[1], "check") == 0)
++		return cmd_check(argv[2]);
++	if (argc == 4 && strcmp(argv[1], "write") == 0) {
++		/* nothing but the power should stop a write half way */
++		signal(SIGHUP, SIG_IGN);
++		signal(SIGINT, SIG_IGN);
++		signal(SIGTERM, SIG_IGN);
++		signal(SIGPIPE, SIG_IGN);
++		statefile = argv[3];
++		return cmd_write(argv[2]);
++	}
++	if (argc == 2 && strcmp(argv[1], "next") == 0)
++		return cmd_next();
++	fprintf(stderr, "usage: spupdate check file | write file state | "
++	    "next\n");
++	return 2;
++}
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwebd.html b/distrib/evbmips/bcm63381ramdisk/spwebd.html
 new file mode 100644
-index 000000000..4473d50c6
+index 000000000..026416dda
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwebd.html
-@@ -0,0 +1,721 @@
+@@ -0,0 +1,760 @@
 +<!doctype html>
 +<html lang="el">
 +<head>
@@ -3252,8 +3849,13 @@ index 000000000..4473d50c6
 +<button type="button" id="bkget">Λήψη αντιγράφου</button>
 +<div class="inline" style="margin-top:10px"><input type="file" id="bkfile" accept=".spcfg,text/plain"><button type="button" class="x" id="bkput" style="padding:7px 12px;white-space:nowrap">Επαναφορά</button></div><div class="msg" id="bkmsg"></div>
 +<p class="note">Η επαναφορά αλλάζει όλες τις ρυθμίσεις εκτός από τον κωδικό του panel και τη διεύθυνση του router, και ξαναξεκινάει τις υπηρεσίες (το Wi-Fi μπορεί να κοπεί για λίγο). Η έτοιμη λίστα adblock δεν είναι μέσα.</p></section>
++<section class="panel"><h2>Αναβάθμιση</h2><div class="big" id="upver" style="font-size:18px">—</div>
++<div class="inline" style="margin-top:10px"><input type="file" id="upfile" accept=".spfw"><button type="button" id="upsend" style="white-space:nowrap">Έλεγχος αρχείου</button></div>
++<div class="bar hide" id="upbar" style="margin-top:10px"><i id="upbi"></i></div><div class="msg" id="upmsg" role="status"></div>
++<button type="button" class="danger hide" id="upgo">Εγκατάσταση και επανεκκίνηση</button>
++<p class="note">Διάλεξε αρχείο .spfw. Πριν γραφτεί οτιδήποτε, το router ελέγχει το αρχείο και το εργοστασιακό λογισμικό. Οι ρυθμίσεις μένουν. Αν κοπεί το ρεύμα στη μέση, το router ξεκινάει με το εργοστασιακό λογισμικό. Βάζε μόνο αρχεία που έφτιαξες εσύ ή που εμπιστεύεσαι.</p></section>
 +<section class="panel"><h2>Επανεκκίνηση</h2>
-+<p class="note" style="margin:0 0 12px">Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό, μέχρι να ξαναφορτωθεί το NetBSD.</p>
++<p class="note" style="margin:0 0 12px" id="rbnote">Κλείνει και ξεκινάει ξανά το router.</p>
 +<button type="button" class="danger" id="rb">Επανεκκίνηση router</button><button type="button" class="x" id="lo" style="margin-left:8px;padding:7px 12px">Αποσύνδεση</button><div class="msg" id="rmsg"></div></section>
 +</div>
 +<p class="note" style="text-align:center" id="flst">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα. Κράτα ένα «Αντίγραφο ρυθμίσεων».</p>
@@ -3266,7 +3868,7 @@ index 000000000..4473d50c6
 + if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 +function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 +function show(id,on){$(id).classList.toggle('hide',!on)}
-+var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Επανεκκίνηση']]];
++var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Αναβάθμιση','Επανεκκίνηση']]];
 +function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
 + [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
 + [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
@@ -3347,7 +3949,7 @@ index 000000000..4473d50c6
 + if(st===401){show('main',false);show('setup',false);show('login',true);set('state','χρειάζεται κωδικός');mood('sleep','Ποιος είναι;','Γράψε τον κωδικό του panel.');return}
 + if(st!==200)return fail();
 + if(s.setup){show('main',false);show('login',false);show('setup',true);set('state','πρώτη φορά');mood('happy','Γεια σου!','Όρισε κωδικό για το panel.');return}
-+ show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s)})}
++ show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s);if(!upnow){upnow=' ';upinfo()}})}
 +var fsig=null,ssig=null,lsig=null,msig=null,dirtyN=false,dirtyH=false,dirtyV=false;
 +function trow(tb,cells,btn,attrs){var tr=document.createElement('tr');cells.forEach(function(c){var td=document.createElement('td');td.textContent=c;tr.appendChild(td)});
 + var td=document.createElement('td');td.style.textAlign='right';if(btn){var b=document.createElement('button');b.type='button';b.className='x';b.textContent=btn;Object.keys(attrs).forEach(function(k){b.setAttribute('data-'+k,attrs[k])});td.appendChild(b)}tr.appendChild(td);tb.appendChild(tr)}
@@ -3582,7 +4184,7 @@ index 000000000..4473d50c6
 +$('fl').addEventListener('submit',function(e){e.preventDefault();sessionStorage.setItem('spkey',$('key').value);$('key').value='';
 + req('GET','/api/status',null,function(st){if(st===401)msg('lmsg',false,'Λάθος κωδικός.');else $('lmsg').textContent='';poll()})});
 +$('lo').onclick=function(){sessionStorage.removeItem('spkey');prev=null;poll()};
-+$('rb').onclick=function(){if(!confirm('Επανεκκίνηση; Θα ξεκινήσει το εργοστασιακό λογισμικό.'))return;
++$('rb').onclick=function(){if(!confirm(upnext==='netbsd'?'Επανεκκίνηση; Θα ξεκινήσει πάλι το NetBSD.':upnext==='stock'?'Επανεκκίνηση; Θα ξεκινήσει το εργοστασιακό λογισμικό.':'Επανεκκίνηση του router;'))return;
 + req('POST','/api/reboot','',function(st,r){if(st===200){msg('rmsg',true,'Γίνεται επανεκκίνηση…');clearInterval(timer)}else msg('rmsg',false,why(st,r))})};
 +(function(){var t='cat';try{t=localStorage.getItem('sptheme')||'cat'}catch(e){}
 + function ap(v){document.documentElement.dataset.theme=v;$('theme').value=v}ap(t);
@@ -3646,6 +4248,40 @@ index 000000000..4473d50c6
 +   else msg('bkmsg',false,x.status===401?'Λάθος κωδικός.':r.error==='crc'||r.error==='format'||r.error==='end'||r.error==='file'?'Το αρχείο δεν είναι σωστό αντίγραφο ρυθμίσεων (ή έχει αλλοιωθεί).':'Δεν έγινε ('+(r.error||x.status)+').')};
 +  x.onerror=x.ontimeout=function(){msg('bkmsg',false,'Το router δεν απάντησε.')};x.send(new Blob([rd.result]))};
 + rd.readAsArrayBuffer(f)});
++/* new system: the file goes up in pieces, the router checks and writes it */
++var upnext='',upnow='',upbusy=false,UPSTEP={check:'Ελέγχει το αρχείο…',fallback:'Ελέγχει ότι το εργοστασιακό λογισμικό είναι εντάξει…',write:'Γράφει το νέο σύστημα. Μην κλείσεις το ρεύμα.',verify:'Διαβάζει και συγκρίνει ό,τι έγραψε. Μην κλείσεις το ρεύμα.',head:'Τελειώνει. Μην κλείσεις το ρεύμα.'},
++UPERR={format:'Αυτό δεν είναι αρχείο αναβάθμισης.',sum:'Το αρχείο έχει αλλοιωθεί. Κατέβασέ το ή φτιάξ\u2019 το ξανά.',short:'Το αρχείο δεν είναι ολόκληρο.',size:'Το αρχείο είναι πολύ μεγάλο.',board:'Το αρχείο είναι για άλλο μοντέλο router.',content:'Το αρχείο δεν έχει μέσα σύστημα που ξεκινάει σε αυτό το router.',nofile:'Το αρχείο δεν είναι πια στο router. Στείλ\u2019 το ξανά.',fallback:'Το εργοστασιακό λογισμικό δεν είναι εντάξει, οπότε δεν θα υπήρχε δρόμος επιστροφής.',badblock:'Η flash έχει χαλασμένο σημείο εκεί που θα γραφόταν το σύστημα.',updating:'Γίνεται ήδη αναβάθμιση.',order:'Η αποστολή μπερδεύτηκε. Δοκίμασε ξανά.'};
++function upv(v){var m=/^NetBSD (\S+).*#(\d+)/.exec(v||'');return m?'NetBSD '+m[1]+' #'+m[2]:(v||'')}
++function uperr(st,r){return st===401||st===0?why(st,r):UPERR[r.error]||'Δεν έγινε ('+(r.error||st)+').'}
++function upbar(p){show('upbar',p>=0);if(p>=0)$('upbi').style.width=p+'%'}
++function upend(ok,t){upbusy=false;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=false;upbar(-1);msg('upmsg',ok,t)}
++function uplock(t){upbusy=true;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=true;msg('upmsg',true,t)}
++function upinfo(){if(upbusy)return;req('GET','/api/update',null,function(st,r){if(st!==200)return;upnow=upv(r.version);upnext=r.next||'';set('upver','Τώρα τρέχει: '+upnow);
++ $('rbnote').textContent=upnext==='netbsd'?'Μετά την επανεκκίνηση ξεκινάει πάλι το NetBSD από τη flash.':upnext==='stock'?'Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό.':'Κλείνει και ξεκινάει ξανά το router.';
++ var s=r.state||{};if(r.running){uplock('');uppoll(false)}else if(s.step==='done')msg('upmsg',true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');else if(s.step)upfail(s)})}
++function upfail(s){upend(false,(UPERR[s.error]||(s.error?'Η εγγραφή απέτυχε ('+s.error+').':'Η εγγραφή σταμάτησε απρόσμενα.'))+(s.error&&s.old==='kept'?' Δεν άλλαξε τίποτα στο router.':' Το router συνεχίζει να δουλεύει. Μην κλείσεις το ρεύμα και πάτα ξανά «Εγκατάσταση»· αλλιώς στην επόμενη εκκίνηση θα ξεκινήσει το εργοστασιακό λογισμικό.'));show('upgo',true)}
++function uppoll(boot,miss){req('GET','/api/update',null,function(st,r){var s=r.state||{};
++ if(st!==200){miss=(miss||0)+1;if(miss>20)return upend(false,'Χάθηκε η επικοινωνία. Η εγγραφή συνεχίζει μόνη της στο router: μην κλείσεις το ρεύμα και ξαναφόρτωσε τη σελίδα σε 3 λεπτά.');setTimeout(function(){uppoll(boot,miss)},2000);return}
++ if(r.running){msg('upmsg',true,(UPSTEP[s.step]||'Γράφει…')+' '+(s.pct||0)+' %');upbar(+s.pct||0);setTimeout(function(){uppoll(boot)},1000);return}
++ if(s.step!=='done')return upfail(s);
++ upnext='netbsd';if(!boot)return upend(true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');
++ upbar(100);msg('upmsg',true,'Γράφτηκε και ελέγχθηκε. Γίνεται επανεκκίνηση, περίμενε περίπου ένα λεπτό…');
++ req('POST','/api/reboot','',function(){var n=0;setTimeout(function w(){req('GET','/api/update',null,function(st2,r2){
++  if(st2===200&&!(r2.state||{}).step){upnow=upv(r2.version);set('upver','Τώρα τρέχει: '+upnow);show('upgo',false);$('upfile').value='';upend(true,'Έτοιμο. Τρέχει το '+upnow+'.')}
++  else if(st2===401)upend(false,why(401,{}));
++  else if(++n>40)upend(false,'Το router δεν απάντησε μετά την επανεκκίνηση. Δες αν ο υπολογιστής είναι ακόμα στο δίκτυό του και ξαναφόρτωσε τη σελίδα.');else setTimeout(w,3000)})},20000)})})}
++$('upfile').addEventListener('change',function(){show('upgo',false);$('upmsg').textContent=''});
++$('upsend').addEventListener('click',function(){var f=$('upfile').files[0];if(!f){msg('upmsg',false,'Διάλεξε πρώτα το αρχείο .spfw.');return}
++ if(f.size>6291456){msg('upmsg',false,UPERR.size);return}show('upgo',false);
++ var rd=new FileReader();rd.onerror=function(){msg('upmsg',false,'Το αρχείο δεν διαβάστηκε.')};
++ rd.onload=function(){var d=new Uint8Array(rd.result),o=0;if(String.fromCharCode.apply(null,d.subarray(0,8))!=='SPFWUPD1'){msg('upmsg',false,UPERR.format);return}
++  uplock('Στέλνει το αρχείο στο router…');upbar(0);
++  (function next(){if(o>=d.length){msg('upmsg',true,'Το router ελέγχει το αρχείο…');req('POST','/api/update/check','',function(st,r){if(st!==200||r.error)return upend(false,uperr(st,r));
++    var v=upv(r.version);upend(true,'Το αρχείο είναι σωστό: '+v+' ('+r.date+').'+(v===upnow?' Είναι η ίδια έκδοση με αυτή που τρέχει.':''));show('upgo',true)});return}
++   var e=Math.min(o+32768,d.length);req('POST','/api/update/data/'+o,d.slice(o,e),function(st,r){if(st!==200)return upend(false,uperr(st,r));o=e;upbar((100*o/d.length).toFixed(0));next()})})()};
++ rd.readAsArrayBuffer(f)});
++$('upgo').addEventListener('click',function(){if(!confirm('Να εγκατασταθεί το νέο σύστημα; Κρατάει περίπου 2 λεπτά και μετά γίνεται επανεκκίνηση. Μην κλείσεις το ρεύμα.'))return;
++ uplock('Ξεκινάει…');upbar(0);req('POST','/api/update/write','',function(st,r){if(st!==200)return upend(false,uperr(st,r));uppoll(true)})});
 +poll();timer=setInterval(poll,2000);tpoll();
 +</script>
 +</body>
@@ -3792,10 +4428,10 @@ index 000000000..5c0f3f7dc
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c b/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c
 new file mode 100644
-index 000000000..cf1721a17
+index 000000000..8235a3491
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c
-@@ -0,0 +1,3453 @@
+@@ -0,0 +1,3631 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -6927,6 +7563,158 @@ index 000000000..cf1721a17
 +	free(p);
 +}
 +
++/* ---- a new system in flash ---- */
++
++/*
++ * The dashboard sends the file in pieces (POST /api/update/data/OFFSET),
++ * so that one long request does not hold up everybody else.  spupdate
++ * checks and writes it; it runs on its own and the page polls
++ * GET /api/update for its state.
++ */
++#define UPDFILE		"/tmp/update.spfw"
++#define UPDSTATE	"/tmp/update.state"
++#define UPDMAX		(6 * 1024 * 1024)
++#define SPUPDATE	"/usr/sbin/spupdate"
++
++static pid_t	update_pid;
++
++static bool
++update_running(void)
++{
++	int st;
++	pid_t r;
++
++	if (update_pid <= 0)
++		return false;
++	r = waitpid(update_pid, &st, WNOHANG);
++	if (r == update_pid || (r < 0 && errno == ECHILD)) {
++		update_pid = 0;
++		return false;
++	}
++	return true;
++}
++
++/* the key=value output of spupdate as a JSON object, with its exit code */
++static void
++api_update_check(int fd)
++{
++	struct buf b = { NULL, 0, 0 };
++	char line[160], *v;
++	FILE *p;
++
++	if ((p = popen(SPUPDATE " check " UPDFILE " 2>/dev/null", "r")) ==
++	    NULL) {
++		reply_err(fd, 500, "check");
++		return;
++	}
++	bput(&b, "{", 1);
++	while (fgets(line, sizeof(line), p) != NULL) {
++		line[strcspn(line, "\n")] = '\0';
++		if ((v = strchr(line, '=')) == NULL)
++			continue;
++		*v++ = '\0';
++		bkv(&b, line, v);
++	}
++	bend(&b, '}');
++	if (pclose(p) != 0)
++		unlink(UPDFILE);
++	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
++	free(b.p);
++}
++
++static void
++api_update_get(int fd)
++{
++	struct buf b = { NULL, 0, 0 };
++	char line[64], ver[256];
++	size_t len = sizeof(ver);
++	bool running = update_running();
++	FILE *p;
++
++	bprintf(&b, "{\"running\":%s,", running ? "true" : "false");
++	if (sysctlbyname("kern.version", ver, &len, NULL, 0) == 0) {
++		ver[sizeof(ver) - 1] = '\0';
++		ver[strcspn(ver, "\n")] = '\0';
++		bkv(&b, "version", ver);
++	}
++	/* not while it writes: this reads the flash too */
++	if (!running &&
++	    (p = popen(SPUPDATE " next 2>/dev/null", "r")) != NULL) {
++		if (fgets(line, sizeof(line), p) != NULL) {
++			line[strcspn(line, "\n")] = '\0';
++			bkv(&b, "next", line);
++		}
++		pclose(p);
++	}
++	status_file_kv(&b, "state", UPDSTATE);
++	bend(&b, '}');
++	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
++	free(b.p);
++}
++
++static void
++api_update_data(int fd, const struct req *r, const char *offstr)
++{
++	struct stat sb;
++	long off;
++	bool good;
++	int o;
++
++	if (!num(offstr, 0, UPDMAX, &off) || r->bodylen == 0 ||
++	    off + (long)r->bodylen > UPDMAX) {
++		reply_err(fd, 400, "size");
++		return;
++	}
++	if ((o = open(UPDFILE, O_WRONLY | O_CLOEXEC | O_NOFOLLOW |
++	    (off == 0 ? O_CREAT | O_TRUNC : O_APPEND), 0600)) < 0) {
++		reply_err(fd, 500, "save");
++		return;
++	}
++	/* the pieces in their order, none twice */
++	good = fstat(o, &sb) == 0 && sb.st_size == off &&
++	    write(o, r->body, r->bodylen) == (ssize_t)r->bodylen;
++	close(o);
++	if (good)
++		reply_json(fd, 200, "{\"saved\":true}");
++	else
++		reply_err(fd, 400, "order");
++}
++
++static void
++api_update_write(int fd)
++{
++	char *argv[] = { __UNCONST(SPUPDATE), __UNCONST("write"),
++	    __UNCONST(UPDFILE), __UNCONST(UPDSTATE), NULL };
++	int o;
++
++	if (access(UPDFILE, R_OK) < 0) {
++		reply_err(fd, 400, "nofile");
++		return;
++	}
++	if (!writefile(UPDSTATE, "step=check\npct=0\n", 0600)) {
++		reply_err(fd, 500, "save");
++		return;
++	}
++	syslog(LOG_NOTICE, "update of the system in flash started");
++	if ((update_pid = fork()) == 0) {
++		setsid();
++		if ((o = open("/tmp/update.log", O_WRONLY | O_CREAT |
++		    O_TRUNC, 0600)) >= 0) {
++			dup2(o, STDOUT_FILENO);
++			dup2(o, STDERR_FILENO);
++		}
++		/* the sockets close on exec */
++		execv(argv[0], argv);
++		_exit(127);
++	}
++	if (update_pid < 0) {
++		update_pid = 0;
++		reply_err(fd, 500, "fork");
++		return;
++	}
++	reply_json(fd, 200, "{\"started\":true}");
++}
++
 +static int
 +read_req(int fd, char *buf, size_t size, struct req *r)
 +{
@@ -7080,8 +7868,34 @@ index 000000000..cf1721a17
 +		api_pcap(fd);
 +		return;
 +	}
++	if (get && strcmp(r.path, "/api/update") == 0) {
++		cur_method = cur_path = NULL;	/* polled */
++		api_update_get(fd);
++		return;
++	}
 +	if (!post) {
 +		reply_err(fd, 404, "path");
++		return;
++	}
++	if (strncmp(r.path, "/api/update/", 12) == 0 ||
++	    strcmp(r.path, "/api/reboot") == 0) {
++		if (update_running()) {
++			reply_err(fd, 400, "updating");
++			return;
++		}
++	}
++	if (strncmp(r.path, "/api/update/data/", 17) == 0) {
++		if (strcmp(r.path + 17, "0") != 0)
++			cur_method = cur_path = NULL;	/* one log line */
++		api_update_data(fd, &r, r.path + 17);
++		return;
++	}
++	if (strcmp(r.path, "/api/update/check") == 0) {
++		api_update_check(fd);
++		return;
++	}
++	if (strcmp(r.path, "/api/update/write") == 0) {
++		api_update_write(fd);
 +		return;
 +	}
 +	/* everything but the tools and the block list (kept in RAM) */

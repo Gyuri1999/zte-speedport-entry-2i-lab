@@ -11,7 +11,7 @@ log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 | Settings from flash | work | work (#82) |
 | Ethernet link | works | comes up by itself (#82) |
 | Ethernet traffic | works | works (#82): ping, web interface |
-| Wi-Fi | works | reception works (#82): a scan finds networks; access point not tried yet |
+| Wi-Fi | works | works (#82): access point with a phone |
 | Reboot | works | works |
 
 ## Network after CFE: solved in kernel #82
@@ -50,6 +50,20 @@ leaves, the fault appears; set again, it is gone.
   `0x84`. Corrected in #77; the chip starts after CFE.
 - Do not write switch `0x3c` with 32 bits: the system froze right after
   that. Use `hw.bcmeth0.poke` (page << 16 | register << 8 | value).
+
+## Update from the web interface (#83, not installed yet)
+
+- On a PC, with a file as the flash: an update, a second one on top, one after
+  an interrupted one; 11 kinds of wrong file, a damaged stock slot and a bad
+  block are refused with nothing changed; with the power cut at each of 261
+  steps the boot checks start the stock system or the complete new one.
+- On the router (24 December 2026), through the HTTP interface, with the
+  writes moved to the test window (blocks 898 to 958): 106 s in all; the
+  result, read back and put in place of slot 1 in a copy of the flash, passes
+  the boot checks. The web interface answered within 0.04 s meanwhile and 89
+  of 90 pings to the Internet came back.
+- The page was used with the mock server only.
+- Not done: writing the real slot 1 with it.
 
 ## Tested on the router
 

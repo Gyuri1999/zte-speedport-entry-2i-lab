@@ -6,7 +6,9 @@
 #
 # Environment (defaults in brackets):
 #   WORK      build directory [./nb]; needs a case-sensitive file system
-#   STEPS     which parts to run [src tools dist kernel ramdisk loader]
+#   STEPS     which parts to run [src tools dist kernel ramdisk loader];
+#             "update" (needs liblzma on this computer) makes the file for
+#             the web interface, $WORK/out/speedport-N.spfw
 #   FORK_URL  NetBSD fork [https://github.com/Gyuri1999/src.git]
 #   BRANCH    branch with the port [speedport-bcm63381]
 #   JOBS      parallel jobs [number of CPUs]
@@ -72,6 +74,7 @@ step_kernel() {
 	run config nbconfig -b "$B" -s "$SRC/sys" "$CONF"
 	cd "$B"
 	run depend nbmake-evbmips-eb depend
+	rm -f vers.o	# link again: every build gets its own number (#N)
 	run kernel nbmake-evbmips-eb -j"$JOBS"
 }
 
@@ -89,9 +92,24 @@ step_loader() {
 	TOOLS=$TOOLS/bin sh "$REPO/loader/build_kboot.sh" "$WORK/out/netbsd.md"
 }
 
+# The compressor must write the stream as CFE wants it: xz's liblzma 5.4 or
+# later.  XZ is its prefix when the compiler does not find it by itself.
+step_update() {
+	cd "$REPO/loader"
+	mkdir -p obj
+	[ -n "${XZ:-}" ] || XZ=$(brew --prefix xz 2>/dev/null) || XZ=/usr
+	run lzma1enc cc -O2 -I"$XZ/include" -o obj/lzma1enc \
+	    stage1/lzma1enc.c -L"$XZ/lib" -llzma
+	run stage1 env TOOLS="$TOOLS/bin" sh stage1/build.sh \
+	    "$WORK/out/netbsd.md" flash
+	n=$(($(cat "$B/version") - 1))	# the file holds the next one
+	python3 "$REPO/tools/mkupdate.py" "$WORK/out/netbsd.md" \
+	    obj/spboot1-flash.img obj/lzma1enc "$WORK/out/speedport-$n.spfw"
+}
+
 for s in $STEPS; do
 	case $s in
-	src|tools|dist|kernel|ramdisk|loader) ;;
+	src|tools|dist|kernel|ramdisk|loader|update) ;;
 	*) echo "unknown step: $s" >&2; exit 1 ;;
 	esac
 	echo "== $s"

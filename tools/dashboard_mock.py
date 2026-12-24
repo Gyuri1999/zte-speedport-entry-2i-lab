@@ -8,7 +8,7 @@ branch.  Listens on 127.0.0.1 only.  Any panel password is accepted, and
 settings sent to it are answered with "saved" and forgotten.  Every name
 and address below is invented; the MAC addresses are locally administered.
 """
-import http.server, json, math, sys, time
+import hashlib, http.server, json, math, os, sys, time
 
 if len(sys.argv) < 2:
     sys.exit(__doc__)
@@ -87,6 +87,33 @@ TOOL = {"running": False, "tool": "ping", "secs": 3, "pcap": 0,
             for i in range(4)) +
         "\n4 packets transmitted, 4 packets received, 0.0% packet loss\n"}
 
+# The update page: a real .spfw file is taken and its header shown, nothing
+# is written.  MOCK_UPDATE=write (or another error name) lets it fail.
+UPD = {"file": b"", "t": None, "ver": "NetBSD 11.1_STABLE (BCM63381_MD) #82: today",
+       "down": 0}
+FAIL = os.environ.get("MOCK_UPDATE")
+
+def update_state():
+    if UPD["t"] is None:
+        return False, {}
+    pct = int((time.time() - UPD["t"]) * 10)
+    if FAIL and pct >= 50:
+        return False, {"step": "error", "pct": "0", "error": FAIL, "old": "gone"}
+    if pct >= 100:
+        return False, {"step": "done", "pct": "100"}
+    step = ("check" if pct < 5 else "fallback" if pct < 40 else
+            "write" if pct < 62 else "verify" if pct < 97 else "head")
+    return True, {"step": step, "pct": str(pct)}
+
+def update_check():
+    f = UPD["file"]
+    if f[:8] != b"SPFWUPD1":
+        return {"error": "format"}
+    if hashlib.sha256(f[512:]).digest() != f[16:48]:
+        return {"error": "sum"}
+    text = lambda a, n: f[a:a + n].rstrip(b"\0").decode()
+    return {"version": text(80, 64), "date": text(144, 32), "size": str(len(f))}
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def send(self, code, kind, body):
         self.send_response(code)
@@ -109,10 +136,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json(200, status())
         if self.path == "/api/tool":
             return self.json(200, TOOL)
+        if self.path == "/api/update":
+            if time.time() < UPD["down"]:
+                return self.json(503, {})
+            running, st = update_state()
+            return self.json(200, {"running": running, "version": UPD["ver"],
+                                   "next": "netbsd", "state": st})
         self.json(404, {"error": "not in the mock"})
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.startswith("/api/update/data/"):
+            off = int(self.path.rsplit("/", 1)[1])
+            UPD["file"] = UPD["file"][:off] + body
+        elif self.path == "/api/update/check":
+            return self.json(200, update_check())
+        elif self.path == "/api/update/write":
+            UPD["t"] = time.time()
+        elif self.path == "/api/reboot" and update_state()[1].get("step") == "done":
+            UPD.update(t=None, down=time.time() + 8, ver="NetBSD 11.1_STABLE (BCM63381_MD) #"
+                       + update_check()["version"].split("#")[1] + ": later")
         self.json(200, {"saved": True})
 
     def log_message(self, *args):
