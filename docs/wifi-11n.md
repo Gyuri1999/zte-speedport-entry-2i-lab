@@ -6,19 +6,31 @@ with 802.11n on, but it is not usable yet** (24 December 2026): a phone joins
 with 802.11n and its frames arrive (MCS 0-7, Block Ack agreed), yet it acts as if it
 never got the frames sent to it at an MCS, although it acknowledges them (MCS 0:
 182 of 184 acknowledged at once, 0 of 20 pings answered). With `htmcs=7`, where
-most frames fall back to 6 Mb/s 11g, 7 of 15 pings came back. Cause not known.
+most frames fall back to 6 Mb/s 11g, 7 of 15 pings came back.
 Use `hw.bnw0.ht=0` until then; it acts when a station associates.
 
-Kernel #87 (built, not run yet) starts with 802.11n off and has
-`hw.bnw0.httest` to find the cause: 1 sends to 802.11n stations at 24 Mb/s 11g,
-2 encrypts for them in software instead of the chip, 3 both. Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
+Cause found with kernel #87 (in flash; starts with 802.11n off) and its
+`hw.bnw0.httest`: **the chip's AES-CCM is wrong for frames sent at an MCS.** The
+station acknowledges them and then drops them. Same phone, 25 pings each:
+
+| `httest` | rate | encrypted by | answered |
+| --- | --- | --- | --- |
+| 1 | 24 Mb/s 11g, QoS | chip | 25, and 25 again at the end |
+| 3 | 24 Mb/s 11g, QoS | software | 25 |
+| 0 | MCS 0 / MCS 4 | chip | 0 / 0 |
+| 2 | MCS 0 / MCS 4 / automatic | software | 25 / 25 / 25 |
+
+What the chip does differently for these frames is not known. Software AES is
+slow on this processor, so `httest=2` is a way around it, not the solution.
+
+Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
 The
 code is on the NetBSD branch `speedport-11n`, not in the patches of this
 repository.
 
 | Step | What | State |
 | --- | --- | --- |
-| 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | on the router: reception works, transmission does not |
+| 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | on the router: works with software encryption (`httest=2`), not with the chip's |
 | 2 | A-MPDU reception: Block ACK agreement, reordering | on the router: agreed and frames in order; speed not measured |
 | 3 | A-MPDU transmission; the largest gain for downloads | not started |
 | 4 | two streams, MCS 8-15 | not started |
