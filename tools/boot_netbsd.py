@@ -93,6 +93,12 @@ def main():
     pw = password()
     for attempt in range(3):
         s = connect()
+        mine, need = s.getsockname()[0], TFTP.split()[0]
+        if HOST == "192.168.1.1" and mine != need:
+            sys.exit("this computer is %s, but the router fetches the files "
+                     "from %s.\nAdd that address and run this again:\n"
+                     "    sudo ifconfig en8 alias %s netmask 255.255.255.0"
+                     % (mine, need, need))
         expect(s, [b"ogin:"], 30)
         s.sendall(USER.encode() + b"\n")
         expect(s, [b"assword:"], 15)
