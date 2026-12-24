@@ -1,0 +1,35 @@
+name: build
+
+# Toolchain, kernel, memory disk and loader module, with build/build-all.sh.
+# By hand only: a full run takes a long time and a private repository pays
+# for it.  The result has no Wi-Fi firmware.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    # NetBSD 11's binutils do not build with very new host compilers
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential git zlib1g-dev
+      - uses: actions/cache@v4
+        with:
+          path: nb/tools
+          key: nbtools-${{ runner.os }}
+      - run: sh build/build-all.sh
+        env:
+          WORK: ${{ github.workspace }}/nb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spkboot
+          path: |
+            loader/tftp/spkboot.ko
+            nb/out/netbsd.md

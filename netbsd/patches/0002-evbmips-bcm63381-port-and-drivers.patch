@@ -1,0 +1,6390 @@
+diff --git a/sys/arch/evbmips/bcm63381/autoconf.c b/sys/arch/evbmips/bcm63381/autoconf.c
+new file mode 100644
+index 000000000..d91e45f83
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/autoconf.c
+@@ -0,0 +1,41 @@
++/*	$NetBSD$	*/
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/device.h>
++#include <sys/intr.h>
++
++#include <evbmips/bcm63381/bcm63381var.h>
++
++void
++cpu_configure(void)
++{
++
++	intr_init();
++
++	(void)splhigh();
++	if (config_rootfound("mainbus", NULL) == NULL)
++		panic("no mainbus found");
++
++	/* Interrupts on; the clock starts in initclocks(). */
++	spl0();
++
++}
++
++void
++cpu_rootconf(void)
++{
++
++	rootconf();
++}
++
++void
++device_register(device_t dev, void *aux)
++{
++
++	/* nothing */
++}
+diff --git a/sys/arch/evbmips/bcm63381/bcm63381_bus.c b/sys/arch/evbmips/bcm63381/bcm63381_bus.c
+new file mode 100644
+index 000000000..f2ad94ee4
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcm63381_bus.c
+@@ -0,0 +1,27 @@
++/*	$NetBSD$	*/
++
++/*
++ * Memory-mapped bus space for the BCM63381 on-chip peripherals.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++#define	CHIP		bcm63381
++#define	CHIP_MEM	/* defined */
++
++#define	CHIP_EX_MALLOC_SAFE(v)	(((struct bcm63381_config *)(v))->bc_mallocsafe)
++#define	CHIP_EXTENT(v)		(((struct bcm63381_config *)(v))->bc_mem_ex)
++
++/* bus addresses are physical addresses */
++#define	CHIP_W1_BUS_START(v)	BCM63381_IO_BASE
++#define	CHIP_W1_BUS_END(v)	(BCM63381_IO_BASE + BCM63381_IO_SIZE - 1)
++#define	CHIP_W1_SYS_START(v)	CHIP_W1_BUS_START(v)
++#define	CHIP_W1_SYS_END(v)	CHIP_W1_BUS_END(v)
++
++#include <mips/mips/bus_space_alignstride_chipdep.c>
+diff --git a/sys/arch/evbmips/bcm63381/bcm63381_dma.c b/sys/arch/evbmips/bcm63381/bcm63381_dma.c
+new file mode 100644
+index 000000000..eea62e77a
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcm63381_dma.c
+@@ -0,0 +1,28 @@
++/*	$NetBSD$	*/
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/device.h>
++
++#define	_MIPS_BUS_DMA_PRIVATE
++#include <sys/bus.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++void
++bcm63381_dma_init(struct bcm63381_config *bcp)
++{
++	bus_dma_tag_t t = &bcp->bc_dmat;
++
++	t->_cookie = bcp;
++	t->_wbase = 0;
++	t->_bounce_alloc_lo = 0;
++	t->_bounce_alloc_hi = BCM63381_RAM_USABLE;
++	t->_bounce_thresh = t->_bounce_alloc_hi;
++	t->_dmamap_ops = mips_bus_dmamap_ops;
++	t->_dmamem_ops = mips_bus_dmamem_ops;
++	t->_dmatag_ops = mips_bus_dmatag_ops;
++}
+diff --git a/sys/arch/evbmips/bcm63381/bcm63381_intr.c b/sys/arch/evbmips/bcm63381/bcm63381_intr.c
+new file mode 100644
+index 000000000..f51b97f33
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcm63381_intr.c
+@@ -0,0 +1,199 @@
++/*	$NetBSD$	*/
++
++/*
++ * Interrupt handling for the BCM63381.
++ *
++ * The system clock is the CP0 Count/Compare timer on CPU line IP7
++ * (MIPS_INT_MASK_5); the generic evbmips cpu_intr() sends it straight to
++ * mips3_clockintr().  On-chip peripherals go through the "PERF" block:
++ * a 64-bit status word shared by both hardware threads and a 64-bit mask
++ * per thread.  Thread 0's peripheral interrupts arrive on IP2
++ * (MIPS_INT_MASK_0).  Only thread 0 runs NetBSD; thread 1's mask stays 0.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#define __INTR_PRIVATE
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/bitops.h>
++#include <sys/cpu.h>
++#include <sys/device.h>
++#include <sys/intr.h>
++#include <sys/kernel.h>
++#include <sys/kmem.h>
++#include <sys/queue.h>
++
++#include <mips/locore.h>
++#include <mips/cpuregs.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++struct intrhand {
++	LIST_ENTRY(intrhand) ih_q;
++	int (*ih_func)(void *);
++	void *ih_arg;
++	int ih_irq;
++};
++
++static LIST_HEAD(intrlist, intrhand) intrs[BCM63381_NIRQ];
++static struct evcnt bcm_irq_ev[BCM63381_NIRQ];
++static char bcm_irq_names[BCM63381_NIRQ][8];
++static struct evcnt bcm_stray_ev;
++
++/* Software copy of TP0's mask; the hardware registers are not RMW-safe
++ * against the vendor's reset state. */
++static uint64_t bcm_mask;
++
++static const struct ipl_sr_map bcm63381_ipl_sr_map = {
++    .sr_bits = {
++	[IPL_NONE] =		0,
++	[IPL_SOFTCLOCK] =	MIPS_SOFT_INT_MASK,	/* one-bit softints */
++	[IPL_SOFTNET] =		MIPS_SOFT_INT_MASK,
++	[IPL_VM] =		MIPS_SOFT_INT_MASK
++				| MIPS_INT_MASK_0 | MIPS_INT_MASK_1
++				| MIPS_INT_MASK_2 | MIPS_INT_MASK_3
++				| MIPS_INT_MASK_4,
++	[IPL_SCHED] =		MIPS_INT_MASK,
++	[IPL_DDB] =		MIPS_INT_MASK,
++	[IPL_HIGH] =		MIPS_INT_MASK,
++    },
++};
++
++static void
++bcm_mask_write(void)
++{
++
++	BCM63381_REG(BCM63381_IRQ_MASK_HI(0)) = (uint32_t)(bcm_mask >> 32);
++	BCM63381_REG(BCM63381_IRQ_MASK_LO(0)) = (uint32_t)bcm_mask;
++}
++
++void
++evbmips_intr_init(void)
++{
++	int i;
++
++	ipl_sr_map = bcm63381_ipl_sr_map;
++
++	bcm_mask = 0;
++	bcm_mask_write();
++
++	for (i = 0; i < BCM63381_NIRQ; i++) {
++		LIST_INIT(&intrs[i]);
++		snprintf(bcm_irq_names[i], sizeof(bcm_irq_names[i]),
++		    "irq %d", i + 8);
++		evcnt_attach_dynamic(&bcm_irq_ev[i], EVCNT_TYPE_INTR, NULL,
++		    "perf", bcm_irq_names[i]);
++	}
++	evcnt_attach_dynamic(&bcm_stray_ev, EVCNT_TYPE_INTR, NULL,
++	    "perf", "stray");
++}
++
++void
++evbmips_iointr(int ipl, uint32_t ipending, struct clockframe *cf)
++{
++	uint64_t pending;
++
++	if ((ipending & MIPS_INT_MASK_0) == 0) {
++		bcm_stray_ev.ev_count++;
++		return;
++	}
++
++	pending = ((uint64_t)BCM63381_REG(BCM63381_IRQ_STAT_HI) << 32) |
++	    BCM63381_REG(BCM63381_IRQ_STAT_LO);
++	pending &= bcm_mask;
++	if (pending == 0) {
++		bcm_stray_ev.ev_count++;
++		return;
++	}
++
++	while (pending != 0) {
++		const int irq = ffs64(pending) - 1;
++		struct intrhand *ih;
++
++		pending &= ~((uint64_t)1 << irq);
++		bcm_irq_ev[irq].ev_count++;
++		LIST_FOREACH(ih, &intrs[irq], ih_q)
++			(*ih->ih_func)(ih->ih_arg);
++	}
++}
++
++void *
++evbmips_intr_establish(int irq, int (*func)(void *), void *arg)
++{
++	struct intrhand *ih;
++	int s;
++
++	if (irq < 0 || irq >= BCM63381_NIRQ) {
++		aprint_error("%s: invalid irq %d\n", __func__, irq);
++		return NULL;
++	}
++
++	ih = kmem_alloc(sizeof(*ih), KM_SLEEP);
++	ih->ih_func = func;
++	ih->ih_arg = arg;
++	ih->ih_irq = irq;
++
++	s = splhigh();
++	LIST_INSERT_HEAD(&intrs[irq], ih, ih_q);
++	bcm_mask |= (uint64_t)1 << irq;
++	bcm_mask_write();
++	splx(s);
++
++	return ih;
++}
++
++void
++evbmips_intr_disestablish(void *cookie)
++{
++	struct intrhand *ih = cookie;
++	int s;
++
++	s = splhigh();
++	LIST_REMOVE(ih, ih_q);
++	if (LIST_EMPTY(&intrs[ih->ih_irq])) {
++		bcm_mask &= ~((uint64_t)1 << ih->ih_irq);
++		bcm_mask_write();
++	}
++	splx(s);
++
++	kmem_free(ih, sizeof(*ih));
++}
++
++#ifdef BCM63381_IRQDEBUG
++/*
++ * Bring-up aid, called from the clock interrupt (so it works even when
++ * soft interrupts do not): for the first 15 s, every 5 s, print, with the polled console, what
++ * the interrupt system and the console UART are doing.
++ */
++void	bcm63381_irqdebug_tick(void);
++
++static u_int bcm_dbg_ticks, bcm_dbg_n;
++
++void
++bcm63381_irqdebug_tick(void)
++{
++	struct cpu_info * const ci = curcpu();
++	const uint32_t uart = BCM63381_UART0_BASE - BCM63381_IO_BASE;
++
++	if (++bcm_dbg_ticks < 5 * hz || bcm_dbg_n >= 3)
++		return;
++	bcm_dbg_ticks = 0;
++	bcm_dbg_n++;
++	printf("irqdbg: ticks %u nintr %" PRIu64 " uart %" PRIu64
++	    " stray %" PRIu64 " soft %#x stat %08x:%08x mask %08x:%08x"
++	    " uIR %08x uMCTL %08x cause %08x sr %08x\n",
++	    getticks(), ci->ci_data.cpu_nintr,
++	    bcm_irq_ev[BCM63381_IRQ_UART0].ev_count, bcm_stray_ev.ev_count,
++	    ci->ci_softints,
++	    BCM63381_REG(BCM63381_IRQ_STAT_HI),
++	    BCM63381_REG(BCM63381_IRQ_STAT_LO),
++	    BCM63381_REG(BCM63381_IRQ_MASK_HI(0)),
++	    BCM63381_REG(BCM63381_IRQ_MASK_LO(0)),
++	    BCM63381_REG(uart + UART_IR), BCM63381_REG(uart + UART_MCTL),
++	    mips_cp0_cause_read(), mips_cp0_status_read());
++}
++#endif
+diff --git a/sys/arch/evbmips/bcm63381/bcm63381_pcimem.c b/sys/arch/evbmips/bcm63381/bcm63381_pcimem.c
+new file mode 100644
+index 000000000..82e18e5e1
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcm63381_pcimem.c
+@@ -0,0 +1,29 @@
++/*	$NetBSD$	*/
++
++/*
++ * Bus space for the BCM63381 PCIe memory window (0xa0000000-0xbfffffff).
++ * PCI bus addresses equal CPU physical addresses; the window lies above
++ * KSEG1, so mappings go through the TLB (uncached).  The bridge already
++ * swaps byte lanes: a 32-bit read returns the register value as is.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++#define	CHIP		bcm63381_pcie
++#define	CHIP_MEM	/* defined */
++
++#define	CHIP_EX_MALLOC_SAFE(v)	(((struct bcm63381_config *)(v))->bc_mallocsafe)
++#define	CHIP_EXTENT(v)		(((struct bcm63381_config *)(v))->bc_pcimem_ex)
++
++#define	CHIP_W1_BUS_START(v)	BCM63381_PCIE_MEM_BASE
++#define	CHIP_W1_BUS_END(v)	(BCM63381_PCIE_MEM_BASE + BCM63381_PCIE_MEM_SIZE - 1)
++#define	CHIP_W1_SYS_START(v)	CHIP_W1_BUS_START(v)
++#define	CHIP_W1_SYS_END(v)	CHIP_W1_BUS_END(v)
++
++#include <mips/mips/bus_space_alignstride_chipdep.c>
+diff --git a/sys/arch/evbmips/bcm63381/bcm63381reg.h b/sys/arch/evbmips/bcm63381/bcm63381reg.h
+new file mode 100644
+index 000000000..d2f382884
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcm63381reg.h
+@@ -0,0 +1,122 @@
++/*	$NetBSD$	*/
++
++/*
++ * Broadcom BCM63381 register definitions, as far as they are needed for
++ * a serial-console kernel on the ZTE / OTE Speedport Entry 2i.
++ *
++ * Sources: the running vendor kernel (Linux 3.4.11-rt19) and its
++ * /proc data, register read-back on the board, the mainline Linux
++ * bcm63xx UART header, and the BCM63381 headers in the TP-Link TD-W9970
++ * GPL archive (63381_map_part.h, 63381_intr.h).
++ */
++
++#ifndef _EVBMIPS_BCM63381_BCM63381REG_H_
++#define _EVBMIPS_BCM63381_BCM63381REG_H_
++
++/* Memory: 128 MiB; the tail is reserved for the DSL PHY by the vendor. */
++#define	BCM63381_RAM_SIZE	(128U << 20)
++#define	BCM63381_RAM_USABLE	0x07ece000	/* Linux: memory 07ece000 @ 0 */
++
++#define	BCM63381_CPU_FREQ	600000000	/* CFE: MIPS 600MHz */
++
++/*
++ * The spkboot loader parks hardware thread 1 in this page, spinning on
++ * the word at +0x100; storing an entry address there releases it.
++ */
++#define	BCM63381_TP1_PARK_PA	0x07ecd000
++#define	BCM63381_TP1_MAILBOX	0x100
++
++/* On-chip peripherals (physical). */
++#define	BCM63381_IO_BASE	0x10000000
++#define	BCM63381_IO_SIZE	0x00100000
++
++/* PCIe root complex (one lane); see bcmpcie.c */
++#define	BCM63381_PCIE_BASE	0x10020000
++#define	BCM63381_PCIE_MEM_BASE	0xa0000000
++#define	BCM63381_PCIE_MEM_SIZE	0x20000000
++#define	BCM63381_IRQ_PCIE	28	/* Linux IRQ 36: the Wi-Fi chip */
++
++#define	BCM63381_REG(off)						\
++	(*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(BCM63381_IO_BASE + (off)))
++
++/*
++ * Chip control ("PERF") block at 0x10000000.  The interrupt status and
++ * masks are 64 bits wide; on this big-endian chip the high word is at
++ * the lower address.  Bit n is Linux IRQ n + 8.
++ */
++#define	BCM63381_PERF_REVID	0x00000000
++#define	BCM63381_IRQ_STAT_HI	0x00000010
++#define	BCM63381_IRQ_STAT_LO	0x00000014
++#define	BCM63381_EXTIRQ_STAT_HI	0x00000018
++#define	BCM63381_EXTIRQ_STAT_LO	0x0000001c
++/* per hardware thread: TP0 at 0x20, TP1 at 0x40 */
++#define	BCM63381_IRQ_MASK_HI(tp)	(0x00000020 + (tp) * 0x20)
++#define	BCM63381_IRQ_MASK_LO(tp)	(0x00000024 + (tp) * 0x20)
++#define	BCM63381_EXTIRQ_MASK_HI(tp)	(0x00000028 + (tp) * 0x20)
++#define	BCM63381_EXTIRQ_MASK_LO(tp)	(0x0000002c + (tp) * 0x20)
++
++/* Timer block at 0x100000c0 (Broadcom "Timer" struct). */
++#define	BCM63381_WDT_DEFCOUNT	0x000000e8
++#define	BCM63381_WDT_CTL	0x000000ec
++#define	 BCM63381_WDT_STOP1	0x0000ee00	/* write both to stop */
++#define	 BCM63381_WDT_STOP2	0x000000ee
++#define	BCM63381_SOFTRST	0x000000f4
++#define	 BCM63381_SOFTRST_RESET	0x00000001
++
++#define	BCM63381_NIRQ		64
++#define	BCM63381_IRQ_UART0	0	/* Linux IRQ 8 */
++#define	BCM63381_IRQ_UART1	1	/* Linux IRQ 9 */
++
++/* Peripheral interrupts of TP0 arrive on CPU line IP2, the timer on IP7. */
++
++/*
++ * UARTs (BCM63xx layout, not 16550).
++ */
++#define	BCM63381_UART0_BASE	0x10000280
++#define	BCM63381_UART1_BASE	0x100002a0
++
++#define	UART_CTL		0x00
++#define	 UART_CTL_RXTMOUT_MASK	0x0000001f
++#define	 UART_CTL_STOPBITS_1	(7U << 8)
++#define	 UART_CTL_DATALEN_8	(3U << 12)
++#define	 UART_CTL_RXEN		(1U << 21)
++#define	 UART_CTL_TXEN		(1U << 22)
++#define	 UART_CTL_BRGEN		(1U << 23)
++#define	UART_BAUD		0x04
++/* txf_levl, rxf_levl, fifocfg (TX thresh << 4 | RX thresh), prog_out */
++#define	UART_MCTL		0x08
++#define	 UART_MCTL_RXFIFOFILL(v)	(((v) >> 16) & 0x1f)
++#define	 UART_MCTL_TXFIFOFILL(v)	(((v) >> 24) & 0x1f)
++#define	 UART_MCTL_FIFOCFG_MASK		0x0000ff00
++#define	UART_EXTINP		0x0c
++/*
++ * Interrupt mask in bits 31..16, status in 15..0, same bit layout
++ * (Broadcom UartChannel intMask/intStatus).  On the running board Linux
++ * leaves IR = 0x0800xxxx, i.e. only RXFIFONE enabled.
++ */
++#define	UART_IR			0x10
++#define	 UART_IR_STAT(b)	(b)
++#define	 UART_IR_MASK(b)	((b) << 16)
++#define	 UART_INT_DELTAIP	0x0001
++#define	 UART_INT_TXUNDERR	0x0002
++#define	 UART_INT_TXOVFERR	0x0004
++#define	 UART_INT_TXFIFOTHOLD	0x0008
++#define	 UART_INT_TXREADLATCH	0x0010
++#define	 UART_INT_TXFIFOEMT	0x0020
++#define	 UART_INT_RXUNDERR	0x0040
++#define	 UART_INT_RXOVFERR	0x0080
++#define	 UART_INT_RXTIMEOUT	0x0100
++#define	 UART_INT_RXFIFOFULL	0x0200
++#define	 UART_INT_RXFIFOTHOLD	0x0400
++#define	 UART_INT_RXFIFONE	0x0800
++#define	 UART_INT_RXFRAMERR	0x1000
++#define	 UART_INT_RXPARERR	0x2000
++#define	 UART_INT_RXBRK		0x4000
++/* Data is the low half of this word: write = TX, read = RX. */
++#define	UART_FIFO		0x14
++#define	 UART_FIFO_DATA(v)	((v) & 0xff)
++
++#define	BCM63381_UART_FIFO_SIZE	16
++#define	BCM63381_UART_BAUD	115200	/* left programmed by CFE/Linux */
++
++#endif /* _EVBMIPS_BCM63381_BCM63381REG_H_ */
+diff --git a/sys/arch/evbmips/bcm63381/bcm63381var.h b/sys/arch/evbmips/bcm63381/bcm63381var.h
+new file mode 100644
+index 000000000..a1ef4d86a
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcm63381var.h
+@@ -0,0 +1,36 @@
++/*	$NetBSD$	*/
++
++#ifndef _EVBMIPS_BCM63381_BCM63381VAR_H_
++#define _EVBMIPS_BCM63381_BCM63381VAR_H_
++
++#include <sys/bus.h>
++#include <sys/extent.h>
++
++struct bcm63381_config {
++	struct mips_bus_space	bc_memt;
++	struct mips_bus_dma_tag	bc_dmat;
++	struct extent		*bc_mem_ex;
++	struct mips_bus_space	bc_pcimemt;
++	struct extent		*bc_pcimem_ex;
++	int			bc_mallocsafe;
++};
++
++extern struct bcm63381_config bcm63381_configuration;
++
++struct mainbus_attach_args {
++	const char	*ma_name;
++	paddr_t		ma_addr;
++	int		ma_irq;
++	bus_space_tag_t	ma_iot;
++	bus_dma_tag_t	ma_dmat;
++};
++
++void	bcm63381_bus_mem_init(bus_space_tag_t, void *);
++void	bcm63381_pcie_bus_mem_init(bus_space_tag_t, void *);
++void	bcm63381_dma_init(struct bcm63381_config *);
++
++/* bcmuart.c */
++void	bcmuart_cnattach(paddr_t);
++void	bcmuart_early_putc(int);
++
++#endif /* _EVBMIPS_BCM63381_BCM63381VAR_H_ */
+diff --git a/sys/arch/evbmips/bcm63381/bcmeth.c b/sys/arch/evbmips/bcm63381/bcmeth.c
+new file mode 100644
+index 000000000..e405bc5e5
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcmeth.c
+@@ -0,0 +1,1185 @@
++/*	$NetBSD$	*/
++
++/*
++ * Ethernet for the Broadcom BCM63381: the integrated Robo switch (four
++ * internal 10/100 PHYs, CPU on the IMP port) and its iuDMA engine.
++ *
++ * The CPU sits on the switch's IMP port.  The switch is split with
++ * port-based VLANs into a LAN (bcmeth0: every port but the WAN port) and
++ * a WAN (wan0: one port, hw.bcmeth0.wan_port, default 3; -1 = all LAN).
++ * hw.bcmeth0.lan1_ports (a bit mask, default 0) moves LAN ports to a
++ * second LAN, lan1, with its own addresses; with the "ifgw" hook that can
++ * be sent to another Internet connection than the first LAN.
++ * hw.bcmeth0.pass_ports (a bit mask, default 0) takes two or more LAN
++ * ports away from the CPU: they only see each other, like a separate
++ * switch, e.g. for a second router and the machines that use it.
++ * TX descriptors name the destination ports; RX descriptors carry the
++ * source port in the status bits 9:8, which picks the interface.  Frames
++ * are copied to and from fixed DMA buffers (no mbuf mapping): simple, and
++ * the IP header lands 4-byte aligned.
++ *
++ * The register sequences follow the vendor driver of the ZTE firmware
++ * (bcm_enet.ko for Linux 3.4: robosw_init, bcmeapi_ethsw_init_hw, the RX/TX
++ * channel set-up and ethsw_phy_rw_reg), read from its disassembly; the
++ * register layout is from the BCM63381 GPL headers (63381_map_part.h).
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/bus.h>
++#include <sys/callout.h>
++#include <sys/device.h>
++#include <sys/intr.h>
++#include <sys/kernel.h>
++#include <sys/mbuf.h>
++#include <sys/socket.h>
++#include <sys/sockio.h>
++#include <sys/sysctl.h>
++
++#include <net/if.h>
++#include <net/if_dl.h>
++#include <net/if_ether.h>
++#include <net/if_media.h>
++#include <net/bpf.h>
++
++#include <mips/cache.h>
++#include <mips/cpuregs.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++/* Switch registers: base + (page << 8) + register, native big-endian. */
++#define	SW_BASE		0x10080000
++#define	SW_ADDR(pg, r)	MIPS_PHYS_TO_KSEG1(SW_BASE + ((pg) << 8) + (r))
++#define	SW8(pg, r)	(*(volatile uint8_t *)SW_ADDR(pg, r))
++#define	SW16(pg, r)	(*(volatile uint16_t *)SW_ADDR(pg, r))
++#define	SW32(pg, r)	(*(volatile uint32_t *)SW_ADDR(pg, r))
++
++#define	SW_PORT_CTRL(p)		(p)		/* page 0: RX/TX disable */
++#define	 PORT_CTRL_DISABLE	0x03
++#define	SW_IMP_CTRL		0x08		/* page 0 */
++#define	SW_MODE			0x0b		/* page 0 */
++#define	SW_PORT_OVERRIDE(p)	(0x58 + (p))	/* page 0 */
++#define	 OVR_ENABLE		0x40
++#define	 OVR_1000		0x08
++#define	 OVR_100		0x04
++#define	 OVR_FDX		0x02
++#define	 OVR_LINK		0x01
++#define	SW_MDIO_CTRL		0xb0		/* page 0, 32-bit */
++#define	 MDIO_WR		0x80000000
++#define	 MDIO_RD		0x40000000
++#define	 MDIO_PHY(a)		((uint32_t)(a) << 25)
++#define	 MDIO_REG(r)		((uint32_t)(r) << 20)
++#define	SW_MDIO_DATA		0xb4		/* page 0, 32-bit */
++
++/* MISC block: EPHY power and reset. */
++#define	MISC_ROBOSW_CTRL	0x5094
++#define	MISC_EPHY_PHYAD		0x5098
++#define	MISC_EPHY_PWR		0x509c
++#define	MISC_EPHY_RESET		0x50a0
++#define	MISC_EPHY_TESTCTRL	0x50a8
++#define	 MISC_EPHY_DLLBYP	0x00000002
++
++/* Switch iuDMA. */
++#define	DMA_BASE	0x10088000
++#define	DMAR(o)		(*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(DMA_BASE + (o)))
++#define	DMA_CTRL		0x000
++#define	 DMA_MASTER_EN		0x00000001
++#define	DMA_CH_RESET		0x034
++#define	DMA_CH_CFG(c)		(0x200 + (c) * 0x10)
++#define	 CH_ENABLE		0x00000001
++#define	DMA_CH_INTSTAT(c)	(0x204 + (c) * 0x10)
++#define	DMA_CH_INTMASK(c)	(0x208 + (c) * 0x10)
++#define	 CH_INT_BUFDONE		0x00000001
++#define	 CH_INT_DONE		0x00000002
++#define	 CH_INT_NODESC		0x00000004
++#define	DMA_CH_MAXBURST(c)	(0x20c + (c) * 0x10)
++#define	DMA_ST_BASE(c)		(0x400 + (c) * 0x10)
++#define	DMA_ST_STATE(c)		(0x404 + (c) * 0x10)
++#define	DMA_ST_LENSTAT(c)	(0x408 + (c) * 0x10)
++#define	DMA_ST_BUFPTR(c)	(0x40c + (c) * 0x10)
++
++#define	RX_CH		0
++#define	TX_CH		1
++#define	RX_IRQ		15	/* interrupt controller bit of RX DMA 0 */
++
++/* Descriptor: word 0 = length << 16 | status, word 1 = buffer address. */
++struct bcmeth_desc {
++	volatile uint32_t	d_ctl;
++	volatile uint32_t	d_addr;
++};
++#define	D_LEN(c)	(((c) >> 16) & 0x0fff)
++#define	D_OWN		0x8000
++#define	D_EOP		0x4000
++#define	D_SOP		0x2000
++#define	D_WRAP		0x1000
++#define	D_PRIO_SHIFT	10
++#define	D_BRCM_TAG	0x0200	/* TX: switch sends to the ports in bits 7:0 */
++#define	D_APPEND_CRC	0x0100
++#define	D_PORTMAP	0x00ff
++#define	D_RXPORT(c)	(((c) >> 8) & 0x3)	/* RX: source port, bits 9:8 */
++
++#define	NRXDESC		64
++#define	NTXDESC		64
++#define	BUFSZ		2048
++#define	RXBUFLEN	1600		/* as the vendor driver */
++#define	NPORTS		4
++
++/* BMIPS read-ahead cache: flush after DMA into memory. */
++#define	BMIPS_RAC_CR0	(*(volatile uint32_t *)0xff400000)
++#define	 RAC_FLH		0x00000100
++
++#define	IF_LAN		0
++#define	IF_WAN		1
++#define	IF_LAN1		2
++#define	IF_MON		3	/* mon0: copies of the pass-through traffic */
++#define	NIF		4
++#define	SW_PVLAN(p)	(2 * (p))	/* page 0x31: ports p may send to */
++#define	SW_PVLAN_PAGE	0x31
++#define	IMP_PORT	8
++/* management page: port mirroring */
++#define	SW_MGMT_PAGE	0x02
++#define	SW_MIR_CAPTURE	0x10	/* 16 bit: enable, capture port */
++#define	 MIR_ENABLE	0x8000
++#define	SW_MIR_INGRESS	0x12	/* 16 bit: mask of ports, frames received */
++#define	SW_MIR_EGRESS	0x1c	/* 16 bit: mask of ports, frames sent */
++
++struct bcmeth_softc;
++
++struct bcmeth_if {
++	struct ethercom		bi_ec;
++	struct ifmedia		bi_media;
++	struct bcmeth_softc	*bi_sc;
++	int			bi_idx;
++};
++
++struct bcmeth_softc {
++	device_t		sc_dev;
++	struct bcmeth_if	sc_if[NIF];
++	bus_dma_tag_t		sc_dmat;
++
++	bus_dmamap_t		sc_dmap;	/* buffers */
++	bus_dma_segment_t	sc_dseg, sc_bseg;
++	struct bcmeth_desc	*sc_rxd, *sc_txd;	/* uncached */
++	paddr_t			sc_rxd_pa, sc_txd_pa;
++	uint8_t			*sc_buf;	/* cached */
++	paddr_t			sc_buf_pa;
++
++	u_int			sc_rxidx;
++	u_int			sc_txprod, sc_txcons, sc_txcnt;
++	uint8_t			sc_txif[NTXDESC];	/* sender of each */
++	u_int			sc_running;		/* bit per NIF */
++
++	int			sc_phybase;
++	int			sc_wanport;		/* -1: none */
++	u_int			sc_pass;		/* ports not ours */
++	u_int			sc_lan1;		/* ports of lan1 */
++	u_int			sc_mirror;		/* ports that are copied */
++	int			sc_mirror_to;		/* to this port; -1: off */
++	uint8_t			sc_link[NPORTS];
++	uint64_t		sc_rxport[16];		/* frames per port */
++	struct {
++		uint32_t	ctl;
++		uint8_t		b[14];		/* bytes 6..19: SA, type, ... */
++	}			sc_rxhist[8];		/* last frames, debugging */
++	u_int			sc_rxhidx;
++	struct callout		sc_tick;
++	struct sysctllog	*sc_sysctllog;
++	void			*sc_ih;
++	bool			sc_rac;
++	bool			sc_dumped;
++};
++
++#define	IFP(sc, i)	(&(sc)->sc_if[i].bi_ec.ec_if)
++
++#define	RXBUF(sc, i)	((sc)->sc_buf + (i) * BUFSZ)
++#define	TXBUF(sc, i)	((sc)->sc_buf + (NRXDESC + (i)) * BUFSZ)
++#define	RXBUF_PA(sc, i)	((sc)->sc_buf_pa + (i) * BUFSZ)
++#define	TXBUF_PA(sc, i)	((sc)->sc_buf_pa + (NRXDESC + (i)) * BUFSZ)
++#define	RXOFF(i)	((i) * BUFSZ)
++#define	TXOFF(i)	((NRXDESC + (i)) * BUFSZ)
++
++static int	bcmeth_match(device_t, cfdata_t, void *);
++static void	bcmeth_attach(device_t, device_t, void *);
++
++CFATTACH_DECL_NEW(bcmeth, sizeof(struct bcmeth_softc),
++    bcmeth_match, bcmeth_attach, NULL, NULL);
++
++static int	bcmeth_init(struct ifnet *);
++static void	bcmeth_stop(struct ifnet *, int);
++static void	bcmeth_start(struct ifnet *);
++static int	bcmeth_ioctl(struct ifnet *, u_long, void *);
++static int	bcmeth_intr(void *);
++static void	bcmeth_tick(void *);
++static int	bcmeth_ifflags_cb(struct ethercom *);
++static int	bcmeth_mediachange(struct ifnet *);
++static void	bcmeth_mediastatus(struct ifnet *, struct ifmediareq *);
++
++static void
++bcmeth_rac_flush(struct bcmeth_softc *sc)
++{
++	uint32_t v;
++
++	if (!sc->sc_rac)
++		return;
++	v = BMIPS_RAC_CR0;
++	BMIPS_RAC_CR0 = v | RAC_FLH;
++	(void)BMIPS_RAC_CR0;
++}
++
++/* MDIO, as ethsw_phy_rw_reg(): clear, command, wait, data. */
++static uint16_t
++bcmeth_mdio_read(int phy, int reg)
++{
++
++	SW32(0, SW_MDIO_CTRL) = 0;
++	SW32(0, SW_MDIO_CTRL) = MDIO_RD | MDIO_PHY(phy) | MDIO_REG(reg);
++	DELAY(500);
++	return SW32(0, SW_MDIO_DATA) & 0xffff;
++}
++
++static void
++bcmeth_mdio_write(int phy, int reg, uint16_t val)
++{
++
++	SW32(0, SW_MDIO_CTRL) = 0;
++	SW32(0, SW_MDIO_CTRL) = MDIO_WR | MDIO_PHY(phy) | MDIO_REG(reg) | val;
++	DELAY(500);
++}
++
++/* robosw_init(): EPHY power-up and reset, ports off. */
++static void
++bcmeth_robosw_init(struct bcmeth_softc *sc)
++{
++	int p;
++
++	/*
++	 * EPHY DLL bypass.  Linux leaves it set; CFE does not, and without
++	 * it the PHYs never get link and the switch passes no frames.
++	 * Set it before the PHY reset below.
++	 */
++	BCM63381_REG(MISC_EPHY_TESTCTRL) |= MISC_EPHY_DLLBYP;
++	DELAY(1000);
++	BCM63381_REG(MISC_ROBOSW_CTRL) |= 0x9000;
++	if (BCM63381_REG(0x208) & 1)
++		BCM63381_REG(0x208) &= ~1U;
++
++	BCM63381_REG(MISC_EPHY_RESET) |= 0x10;
++	DELAY(10000);
++	BCM63381_REG(MISC_EPHY_RESET) &= ~0x10U;
++	DELAY(10000);
++	BCM63381_REG(MISC_EPHY_RESET) |= 0x1f;
++	DELAY(10000);
++	BCM63381_REG(MISC_EPHY_RESET) = 0;
++	DELAY(10000);
++	BCM63381_REG(MISC_EPHY_PWR) = 0x00318c60;
++	DELAY(10000);
++	BCM63381_REG(MISC_EPHY_PWR) = 0;
++	DELAY(10000);
++	BCM63381_REG(MISC_EPHY_RESET) |= 0x10;
++	DELAY(10000);
++	BCM63381_REG(MISC_EPHY_RESET) = 0;
++	DELAY(20000);
++
++	sc->sc_phybase = BCM63381_REG(MISC_EPHY_PHYAD) & 0x1f;
++
++	for (p = 0; p <= 4; p++)
++		SW8(0, SW_PORT_CTRL(p)) = PORT_CTRL_DISABLE;
++}
++
++/* bcmeapi_ethsw_init_hw(), without the WAN/EEE/QoS-table parts. */
++static void
++bcmeth_switch_init(struct bcmeth_softc *sc)
++{
++	static const uint16_t fc[6] = { 29, 45, 61, 160, 208, 255 };
++	int p, r, i;
++
++	for (p = 0; p < 8; p++)
++		SW8(0, SW_PORT_CTRL(p)) = p < NPORTS ? 0 : PORT_CTRL_DISABLE;
++	SW8(0, SW_IMP_CTRL) = 0;
++
++	SW8(0, 0x64) |= 0x80;
++	SW8(0, 0x64) |= 0x01;
++	SW8(0, SW_MODE) |= 0x03;		/* forwarding, managed */
++	SW8(0, SW_IMP_CTRL) = 0xbc;		/* IMP: RX uc/mc/bc */
++	SW8(2, 0x00) = 0x8a;			/* global mgmt: IMP on */
++	SW32(0, 0xa8) |= 0x200;			/* iudma_ctrl */
++	SW8(0x34, 0x07) = 0;
++	SW8(0x30, 0x80) = 0x14;
++	SW16(0x30, 0x02) = 0;
++
++	SW16(0x0a, 0x0e) = 31;			/* flow control */
++	for (r = 0x10; r < 0x18; r += 2)
++		for (i = 0; i < 6; i++)
++			SW16(0x0a, r + 8 * i) = fc[i];
++
++	SW8(0, 0x21) = 0xc1;			/* port forward control */
++	SW16(0, 0x32) = 0x100;
++	SW16(0, 0x34) = 0x100;
++	SW16(0, 0x36) = 0x100;
++	SW32(0, 0xac) = 0x688;			/* rxfilt_ctrl */
++	SW32(0, 0x28) = 0x00800100;
++	SW8(0, 0x88) = 2;			/* fast aging */
++	SW16(0x40, 0x08) = 0x800;
++
++	/* restart autonegotiation on the four PHYs */
++	for (p = 0; p < NPORTS; p++)
++		bcmeth_mdio_write(sc->sc_phybase + p, 0, 0x1200);
++}
++
++static int
++bcmeth_match(device_t parent, cfdata_t cf, void *aux)
++{
++	struct mainbus_attach_args * const maa = aux;
++
++	return strcmp(maa->ma_name, cf->cf_name) == 0;
++}
++
++/* Ports of LAN or WAN, as a bit mask. */
++static u_int
++bcmeth_portmask(struct bcmeth_softc *sc, int idx)
++{
++	u_int all = (1U << NPORTS) - 1;
++	u_int wan = sc->sc_wanport >= 0 ? 1U << sc->sc_wanport : 0;
++
++	if (idx == IF_WAN)
++		return wan;
++	if (idx == IF_LAN1)
++		return sc->sc_lan1 & ~wan;
++	return all & ~wan & ~sc->sc_pass & ~sc->sc_lan1;
++}
++
++/* The interface a port belongs to; -1 for a pass-through port. */
++static int
++bcmeth_portif(struct bcmeth_softc *sc, int p)
++{
++	if (p == sc->sc_wanport)
++		return IF_WAN;
++	if (sc->sc_lan1 & (1U << p))
++		return IF_LAN1;
++	if (sc->sc_pass & (1U << p))
++		return -1;
++	return IF_LAN;
++}
++
++/*
++ * Mirroring.  The ports in sc_mirror are copied to the port sc_mirror_to:
++ * a LAN port for a computer with Wireshark, or the CPU port.  At the CPU
++ * the copies of pass-through ports come out of mon0, those of other
++ * ports show up on their own interface (in promiscuous mode).
++ *
++ * Pass-through ports are copied on reception only: with both ports of
++ * a pair in the mask that is every frame of the line, once.  Other ports
++ * are copied in both directions.
++ */
++static void
++bcmeth_mirror_setup(struct bcmeth_softc *sc)
++{
++	if (sc->sc_mirror_to < 0 || sc->sc_mirror == 0) {
++		SW16(SW_MGMT_PAGE, SW_MIR_CAPTURE) = 0;
++		SW16(SW_MGMT_PAGE, SW_MIR_INGRESS) = 0;
++		SW16(SW_MGMT_PAGE, SW_MIR_EGRESS) = 0;
++		return;
++	}
++	SW16(SW_MGMT_PAGE, SW_MIR_INGRESS) = sc->sc_mirror;
++	SW16(SW_MGMT_PAGE, SW_MIR_EGRESS) = sc->sc_mirror & ~sc->sc_pass;
++	SW16(SW_MGMT_PAGE, SW_MIR_CAPTURE) = MIR_ENABLE | sc->sc_mirror_to;
++}
++
++static int
++bcmeth_sysctl_mirror(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bcmeth_softc * const sc = node.sysctl_data;
++	int v = (int)sc->sc_mirror, error, s;
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (v < 0 || v >= (1 << NPORTS))
++		return EINVAL;
++	s = splnet();
++	sc->sc_mirror = (u_int)v;
++	bcmeth_mirror_setup(sc);
++	splx(s);
++	return 0;
++}
++
++static int
++bcmeth_sysctl_mirror_to(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bcmeth_softc * const sc = node.sysctl_data;
++	int v = sc->sc_mirror_to, error, s;
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (v != -1 && v != IMP_PORT && (v < 0 || v >= NPORTS))
++		return EINVAL;
++	s = splnet();
++	sc->sc_mirror_to = v;
++	bcmeth_mirror_setup(sc);
++	splx(s);
++	aprint_normal_dev(sc->sc_dev, "mirror of ports 0x%x to port %d\n",
++	    sc->sc_mirror, v);
++	return 0;
++}
++
++static const char *
++bcmeth_portname(struct bcmeth_softc *sc, int p)
++{
++	static const char * const names[] = { "LAN", "wan0", "lan1", "mon0" };
++	int i = bcmeth_portif(sc, p);
++
++	return i < 0 ? "pass" : names[i];
++}
++
++/*
++ * Port-based VLANs: the ports of one interface see each other and the
++ * CPU; pass-through ports see only each other.
++ */
++static void
++bcmeth_vlan_setup(struct bcmeth_softc *sc)
++{
++	u_int all = 0;
++	int p, i;
++
++	for (p = 0; p < NPORTS; p++) {
++		if ((i = bcmeth_portif(sc, p)) < 0)
++			SW16(SW_PVLAN_PAGE, SW_PVLAN(p)) = sc->sc_pass;
++		else
++			SW16(SW_PVLAN_PAGE, SW_PVLAN(p)) = (1U << IMP_PORT) |
++			    bcmeth_portmask(sc, i);
++	}
++	for (i = 0; i < NIF; i++)
++		all |= bcmeth_portmask(sc, i);
++	SW16(SW_PVLAN_PAGE, SW_PVLAN(IMP_PORT)) = (1U << IMP_PORT) | all;
++}
++
++static int
++bcmeth_sysctl_wanport(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bcmeth_softc * const sc = node.sysctl_data;
++	int v = sc->sc_wanport, error, s;
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (v < -1 || v >= NPORTS)
++		return EINVAL;
++	s = splnet();
++	sc->sc_wanport = v;
++	if (v >= 0 && (sc->sc_pass & (1U << v)))
++		sc->sc_pass = 0;	/* the WAN port cannot be in the group */
++	if (v >= 0)
++		sc->sc_lan1 &= ~(1U << v);
++	bcmeth_vlan_setup(sc);
++	memset(sc->sc_link, 0, sizeof(sc->sc_link));	/* re-announce */
++	splx(s);
++	aprint_normal_dev(sc->sc_dev, "WAN port %d\n", v);
++	return 0;
++}
++
++/* hw.bcmeth0.mdio_reg (phy << 8 | register) and mdio_val: PHY access. */
++static int bcmeth_dbg_mdio;
++
++static int
++bcmeth_sysctl_mdio(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	const int phy = (bcmeth_dbg_mdio >> 8) & 0x1f;
++	const int reg = bcmeth_dbg_mdio & 0x1f;
++	int v, error, s;
++
++	s = splnet();
++	v = (newp == NULL) ? bcmeth_mdio_read(phy, reg) : 0;
++	splx(s);
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	s = splnet();
++	bcmeth_mdio_write(phy, reg, (uint16_t)v);
++	splx(s);
++	return 0;
++}
++
++/* Ports that are switched among themselves only, as a bit mask. */
++static int
++bcmeth_sysctl_pass(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bcmeth_softc * const sc = node.sysctl_data;
++	int v = (int)sc->sc_pass, error, s;
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	/* none, or at least two ports, and never the WAN port */
++	if (v < 0 || v >= (1 << NPORTS) || (v != 0 && (v & (v - 1)) == 0) ||
++	    (sc->sc_wanport >= 0 && (v & (1 << sc->sc_wanport))) ||
++	    (v & sc->sc_lan1) != 0)
++		return EINVAL;
++	s = splnet();
++	sc->sc_pass = (u_int)v;
++	bcmeth_vlan_setup(sc);
++	splx(s);
++	aprint_normal_dev(sc->sc_dev, "pass-through ports 0x%x\n", v);
++	return 0;
++}
++
++/* Ports of the second LAN, lan1, as a bit mask. */
++static int
++bcmeth_sysctl_lan1(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bcmeth_softc * const sc = node.sysctl_data;
++	int v = (int)sc->sc_lan1, error, s;
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (v < 0 || v >= (1 << NPORTS) || (v & sc->sc_pass) != 0 ||
++	    (sc->sc_wanport >= 0 && (v & (1 << sc->sc_wanport))))
++		return EINVAL;
++	s = splnet();
++	sc->sc_lan1 = (u_int)v;
++	bcmeth_vlan_setup(sc);
++	splx(s);
++	aprint_normal_dev(sc->sc_dev, "lan1 ports 0x%x\n", v);
++	return 0;
++}
++
++/* "100F - - 100F": speed and duplex of each port, "-" without link. */
++static int
++bcmeth_sysctl_ports(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bcmeth_softc * const sc = node.sysctl_data;
++	char buf[8 * NPORTS], *b = buf;
++	int p;
++
++	for (p = 0; p < NPORTS; p++) {
++		uint8_t lk = sc->sc_link[p];
++		if (lk == 0)
++			b += snprintf(b, buf + sizeof(buf) - b, "%s-", p ? " " : "");
++		else
++			b += snprintf(b, buf + sizeof(buf) - b, "%s%s%c",
++			    p ? " " : "", (lk & OVR_100) ? "100" : "10",
++			    (lk & OVR_FDX) ? 'F' : 'H');
++	}
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++static void
++bcmeth_attach_if(struct bcmeth_softc *sc, int idx, const char *name,
++    const uint8_t *enaddr)
++{
++	struct bcmeth_if * const bi = &sc->sc_if[idx];
++	struct ifnet * const ifp = &bi->bi_ec.ec_if;
++
++	bi->bi_sc = sc;
++	bi->bi_idx = idx;
++	strlcpy(ifp->if_xname, name, IFNAMSIZ);
++	ifp->if_softc = bi;
++	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
++	ifp->if_init = bcmeth_init;
++	ifp->if_stop = bcmeth_stop;
++	ifp->if_start = bcmeth_start;
++	ifp->if_ioctl = bcmeth_ioctl;
++	IFQ_SET_MAXLEN(&ifp->if_snd, NTXDESC);
++	IFQ_SET_READY(&ifp->if_snd);
++
++	bi->bi_ec.ec_ifmedia = &bi->bi_media;
++	ifmedia_init(&bi->bi_media, 0, bcmeth_mediachange,
++	    bcmeth_mediastatus);
++	ifmedia_add(&bi->bi_media, IFM_ETHER | IFM_AUTO, 0, NULL);
++	ifmedia_set(&bi->bi_media, IFM_ETHER | IFM_AUTO);
++
++	if_attach(ifp);
++	if_deferred_start_init(ifp, NULL);
++	ether_ifattach(ifp, enaddr);
++	ether_set_ifflags_cb(&bi->bi_ec, bcmeth_ifflags_cb);
++}
++
++static void
++bcmeth_attach(device_t parent, device_t self, void *aux)
++{
++	struct bcmeth_softc * const sc = device_private(self);
++	struct mainbus_attach_args * const maa = aux;
++	/* locally administered; the vendor MACs live in the CFE NVRAM */
++	static const uint8_t lanaddr[ETHER_ADDR_LEN] =
++	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x01 };
++	static const uint8_t wanaddr[ETHER_ADDR_LEN] =
++	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x02 };
++	static const uint8_t monaddr[ETHER_ADDR_LEN] =
++	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x04 };
++	static const uint8_t lan1addr[ETHER_ADDR_LEN] =
++	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x03 };
++	const size_t dsize = (NRXDESC + NTXDESC) * sizeof(struct bcmeth_desc);
++	const size_t bsize = (NRXDESC + NTXDESC) * BUFSZ;
++	const struct sysctlnode *node;
++	void *kva;
++	int rseg, error;
++
++	sc->sc_dev = self;
++	sc->sc_dmat = maa->ma_dmat;
++	sc->sc_wanport = 3;
++
++	aprint_naive("\n");
++	aprint_normal(": BCM63381 switch, iuDMA\n");
++
++	/* descriptors, uncached */
++	if ((error = bus_dmamem_alloc(sc->sc_dmat, dsize, PAGE_SIZE, 0,
++	    &sc->sc_dseg, 1, &rseg, BUS_DMA_NOWAIT)) != 0 ||
++	    (error = bus_dmamem_map(sc->sc_dmat, &sc->sc_dseg, 1, dsize,
++	    &kva, BUS_DMA_NOWAIT | BUS_DMA_COHERENT)) != 0) {
++		aprint_error_dev(self, "descriptor memory: %d\n", error);
++		return;
++	}
++	/* no dirty line of the cached alias may be written back over them */
++	mips_dcache_wbinv_range(MIPS_PHYS_TO_KSEG0(sc->sc_dseg.ds_addr), dsize);
++	memset(kva, 0, dsize);
++	sc->sc_rxd = kva;
++	sc->sc_txd = sc->sc_rxd + NRXDESC;
++	sc->sc_rxd_pa = sc->sc_dseg.ds_addr;
++	sc->sc_txd_pa = sc->sc_rxd_pa + NRXDESC * sizeof(struct bcmeth_desc);
++
++	/* buffers, cached, synced with bus_dmamap_sync() */
++	if ((error = bus_dmamem_alloc(sc->sc_dmat, bsize, PAGE_SIZE, 0,
++	    &sc->sc_bseg, 1, &rseg, BUS_DMA_NOWAIT)) != 0 ||
++	    (error = bus_dmamem_map(sc->sc_dmat, &sc->sc_bseg, 1, bsize,
++	    &kva, BUS_DMA_NOWAIT)) != 0 ||
++	    (error = bus_dmamap_create(sc->sc_dmat, bsize, 1, bsize, 0,
++	    BUS_DMA_NOWAIT, &sc->sc_dmap)) != 0 ||
++	    (error = bus_dmamap_load(sc->sc_dmat, sc->sc_dmap, kva, bsize,
++	    NULL, BUS_DMA_NOWAIT)) != 0) {
++		aprint_error_dev(self, "buffer memory: %d\n", error);
++		return;
++	}
++	sc->sc_buf = kva;
++	sc->sc_buf_pa = sc->sc_dmap->dm_segs[0].ds_addr;
++	sc->sc_rac = true;
++
++	bcmeth_robosw_init(sc);
++	bcmeth_switch_init(sc);
++	bcmeth_vlan_setup(sc);
++	sc->sc_mirror_to = -1;
++	bcmeth_mirror_setup(sc);
++	aprint_normal_dev(self, "PHYs at MDIO %d..%d, LAN %s, WAN port %d\n",
++	    sc->sc_phybase, sc->sc_phybase + NPORTS - 1,
++	    device_xname(self), sc->sc_wanport);
++
++	callout_init(&sc->sc_tick, 0);
++	callout_setfunc(&sc->sc_tick, bcmeth_tick, sc);
++
++	bcmeth_attach_if(sc, IF_LAN, device_xname(self), lanaddr);
++	bcmeth_attach_if(sc, IF_WAN, "wan0", wanaddr);
++	bcmeth_attach_if(sc, IF_LAN1, "lan1", lan1addr);
++	bcmeth_attach_if(sc, IF_MON, "mon0", monaddr);
++
++	if (sysctl_createv(&sc->sc_sysctllog, 0, NULL, &node, 0,
++	    CTLTYPE_NODE, device_xname(self), NULL, NULL, 0, NULL, 0,
++	    CTL_HW, CTL_CREATE, CTL_EOL) == 0)
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "wan_port",
++		    SYSCTL_DESCR("switch port of wan0 (-1: none)"),
++		    bcmeth_sysctl_wanport, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "lan1_ports",
++		    SYSCTL_DESCR("mask of ports of the second LAN, lan1"),
++		    bcmeth_sysctl_lan1, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "pass_ports",
++		    SYSCTL_DESCR("mask of ports switched only among themselves"),
++		    bcmeth_sysctl_pass, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_ports",
++		    SYSCTL_DESCR("mask of ports whose traffic is copied"),
++		    bcmeth_sysctl_mirror, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_to",
++		    SYSCTL_DESCR("port that gets the copies (8: mon0, -1: off)"),
++		    bcmeth_sysctl_mirror_to, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE, CTLTYPE_INT, "mdio_reg", NULL,
++		    NULL, 0, &bcmeth_dbg_mdio, 0, CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT, "mdio_val",
++		    NULL, bcmeth_sysctl_mdio, 0, NULL, 0, CTL_CREATE, CTL_EOL),
++		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++		    CTLFLAG_READONLY, CTLTYPE_STRING, "ports",
++		    SYSCTL_DESCR("link of switch ports 0-3"),
++		    bcmeth_sysctl_ports, 0, (void *)sc, 0,
++		    CTL_CREATE, CTL_EOL);
++
++	sc->sc_ih = evbmips_intr_establish(RX_IRQ, bcmeth_intr, sc);
++	if (sc->sc_ih == NULL)
++		aprint_error_dev(self, "cannot establish interrupt\n");
++
++	/* poll the links from now on, even before the interface is up */
++	callout_schedule(&sc->sc_tick, hz);
++}
++
++static void
++bcmeth_dma_stop(void)
++{
++
++	DMAR(DMA_CH_CFG(RX_CH)) = 0;
++	DMAR(DMA_CH_CFG(TX_CH)) = 0;
++	DMAR(DMA_CH_INTMASK(RX_CH)) = 0;
++	DMAR(DMA_CH_INTMASK(TX_CH)) = 0;
++	DMAR(DMA_CH_RESET) = (1U << RX_CH) | (1U << TX_CH);
++	DMAR(DMA_CH_RESET) = 0;
++}
++
++static void
++bcmeth_dma_init(struct bcmeth_softc *sc)
++{
++	u_int i, c;
++
++	bcmeth_dma_stop();
++	for (c = RX_CH; c <= TX_CH; c++) {
++		DMAR(DMA_ST_BASE(c)) = 0;
++		DMAR(DMA_ST_STATE(c)) = 0;
++		DMAR(DMA_ST_LENSTAT(c)) = 0;
++		DMAR(DMA_ST_BUFPTR(c)) = 0;
++		DMAR(DMA_CH_CFG(c)) = 0;
++		DMAR(DMA_CH_MAXBURST(c)) = 8;
++		DMAR(DMA_CH_INTMASK(c)) = 0;
++		DMAR(DMA_CH_INTSTAT(c)) = 7;
++	}
++
++	bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, 0, NRXDESC * BUFSZ,
++	    BUS_DMASYNC_PREREAD);
++	for (i = 0; i < NRXDESC; i++) {
++		sc->sc_rxd[i].d_addr = RXBUF_PA(sc, i);
++		sc->sc_rxd[i].d_ctl = (RXBUFLEN << 16) | D_OWN |
++		    (i == NRXDESC - 1 ? D_WRAP : 0);
++	}
++	for (i = 0; i < NTXDESC; i++) {
++		sc->sc_txd[i].d_addr = 0;
++		sc->sc_txd[i].d_ctl = i == NTXDESC - 1 ? D_WRAP : 0;
++	}
++	sc->sc_rxidx = 0;
++	sc->sc_txprod = sc->sc_txcons = sc->sc_txcnt = 0;
++
++	DMAR(DMA_ST_BASE(RX_CH)) = sc->sc_rxd_pa;
++	DMAR(DMA_ST_BASE(TX_CH)) = sc->sc_txd_pa;
++	DMAR(DMA_CTRL) |= DMA_MASTER_EN;
++	DMAR(DMA_CH_INTMASK(RX_CH)) = CH_INT_BUFDONE | CH_INT_DONE;
++	DMAR(DMA_CH_CFG(RX_CH)) = CH_ENABLE;
++}
++
++/* Both interfaces share the DMA; it runs while either is up. */
++static int
++bcmeth_init(struct ifnet *ifp)
++{
++	struct bcmeth_if * const bi = ifp->if_softc;
++	struct bcmeth_softc * const sc = bi->bi_sc;
++	int s;
++
++	s = splnet();
++	if (sc->sc_running == 0)
++		bcmeth_dma_init(sc);
++	sc->sc_running |= 1U << bi->bi_idx;
++	ifp->if_flags |= IFF_RUNNING;
++	splx(s);
++	return 0;
++}
++
++static void
++bcmeth_stop(struct ifnet *ifp, int disable)
++{
++	struct bcmeth_if * const bi = ifp->if_softc;
++	struct bcmeth_softc * const sc = bi->bi_sc;
++	int s;
++
++	s = splnet();
++	ifp->if_flags &= ~IFF_RUNNING;
++	sc->sc_running &= ~(1U << bi->bi_idx);
++	if (sc->sc_running == 0)
++		bcmeth_dma_stop();
++	splx(s);
++}
++
++static void
++bcmeth_txeof(struct bcmeth_softc *sc)
++{
++
++	bcmeth_rac_flush(sc);
++	while (sc->sc_txcnt > 0 &&
++	    (sc->sc_txd[sc->sc_txcons].d_ctl & D_OWN) == 0) {
++		if_statinc(IFP(sc, sc->sc_txif[sc->sc_txcons]), if_opackets);
++		sc->sc_txcons = (sc->sc_txcons + 1) % NTXDESC;
++		sc->sc_txcnt--;
++	}
++}
++
++static void
++bcmeth_start(struct ifnet *ifp)
++{
++	struct bcmeth_if * const bi = ifp->if_softc;
++	struct bcmeth_softc * const sc = bi->bi_sc;
++	struct mbuf *m;
++	u_int idx, len, p, mask, pmap;
++	int s;
++
++	if ((ifp->if_flags & IFF_RUNNING) == 0)
++		return;
++
++	/*
++	 * As the vendor driver: the switch puts the frame out on the ports
++	 * in the descriptor.  Send to every port of this interface with a
++	 * link (or to all of them while none has one).
++	 */
++	mask = bcmeth_portmask(sc, bi->bi_idx);
++	pmap = 0;
++	for (p = 0; p < NPORTS; p++)
++		if ((mask & (1U << p)) && sc->sc_link[p] != 0)
++			pmap |= 1U << p;
++	if (pmap == 0)
++		pmap = mask;
++	if (pmap == 0) {		/* no port at all (WAN off) */
++		IFQ_PURGE(&ifp->if_snd);
++		return;
++	}
++
++	s = splnet();
++	bcmeth_txeof(sc);
++	while (sc->sc_txcnt < NTXDESC - 1) {
++		IFQ_DEQUEUE(&ifp->if_snd, m);
++		if (m == NULL)
++			break;
++		len = m->m_pkthdr.len;
++		if (len > ETHER_MAX_LEN - ETHER_CRC_LEN) {
++			if_statinc(ifp, if_oerrors);
++			m_freem(m);
++			continue;
++		}
++		idx = sc->sc_txprod;
++		m_copydata(m, 0, len, TXBUF(sc, idx));
++		if (len < ETHER_MIN_LEN - ETHER_CRC_LEN) {
++			memset(TXBUF(sc, idx) + len, 0,
++			    ETHER_MIN_LEN - ETHER_CRC_LEN - len);
++			len = ETHER_MIN_LEN - ETHER_CRC_LEN;
++		}
++		bpf_mtap(ifp, m, BPF_D_OUT);
++		m_freem(m);
++
++		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, TXOFF(idx), len,
++		    BUS_DMASYNC_PREWRITE);
++		sc->sc_txif[idx] = bi->bi_idx;
++		sc->sc_txd[idx].d_addr = TXBUF_PA(sc, idx);
++		sc->sc_txd[idx].d_ctl = (len << 16) | D_OWN | D_SOP | D_EOP |
++		    D_APPEND_CRC | D_BRCM_TAG | pmap |
++		    (idx == NTXDESC - 1 ? D_WRAP : 0);
++		sc->sc_txprod = (idx + 1) % NTXDESC;
++		sc->sc_txcnt++;
++		DMAR(DMA_CH_CFG(TX_CH)) = CH_ENABLE;
++	}
++	splx(s);
++}
++
++static void
++bcmeth_rxeof(struct bcmeth_softc *sc)
++{
++	struct bcmeth_desc *d;
++	struct ifnet *ifp;
++	struct mbuf *m;
++	uint32_t ctl;
++	u_int idx, len, port;
++	int i;
++
++	/* the read-ahead cache must not hand us an old descriptor or frame */
++	bcmeth_rac_flush(sc);
++	for (;;) {
++		idx = sc->sc_rxidx;
++		d = &sc->sc_rxd[idx];
++		ctl = d->d_ctl;
++		if (ctl & D_OWN)
++			break;
++
++		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, RXOFF(idx), BUFSZ,
++		    BUS_DMASYNC_POSTREAD);
++		len = D_LEN(ctl);
++		port = D_RXPORT(ctl);
++		sc->sc_rxport[port]++;
++		sc->sc_rxhist[sc->sc_rxhidx].ctl = ctl;
++		memcpy(sc->sc_rxhist[sc->sc_rxhidx].b, RXBUF(sc, idx) + 6, 14);
++		sc->sc_rxhidx = (sc->sc_rxhidx + 1) % __arraycount(sc->sc_rxhist);
++		if (port >= NPORTS)
++			goto next;
++		if ((i = bcmeth_portif(sc, (int)port)) < 0) {
++			/* a mirrored pass-through frame, or nothing of ours */
++			if (sc->sc_mirror_to != IMP_PORT)
++				goto next;
++			i = IF_MON;
++		}
++		ifp = IFP(sc, i);
++
++		if ((ifp->if_flags & IFF_RUNNING) == 0)
++			goto next;
++		if ((ctl & (D_SOP | D_EOP)) != (D_SOP | D_EOP) ||
++		    len < ETHER_HDR_LEN + ETHER_CRC_LEN ||
++		    len > RXBUFLEN) {
++			if_statinc(ifp, if_ierrors);
++			goto next;
++		}
++		len -= ETHER_CRC_LEN;
++
++		MGETHDR(m, M_DONTWAIT, MT_DATA);
++		if (m != NULL && len + ETHER_ALIGN > MHLEN) {
++			MCLGET(m, M_DONTWAIT);
++			if ((m->m_flags & M_EXT) == 0) {
++				m_freem(m);
++				m = NULL;
++			}
++		}
++		if (m == NULL) {
++			if_statinc(ifp, if_ierrors);
++			goto next;
++		}
++		m->m_data += ETHER_ALIGN;
++		memcpy(mtod(m, void *), RXBUF(sc, idx), len);
++		m->m_len = m->m_pkthdr.len = len;
++		m_set_rcvif(m, ifp);
++		/*
++		 * mon0 is for bpf only, and so are frames for somebody
++		 * else (mirror copies, flooded unicast): ether_input() drops
++		 * frames marked like this after bpf has seen them.  Without
++		 * the mark it would take them for ours and forward them.
++		 */
++		if (i == IF_MON || ((mtod(m, uint8_t *)[0] & 1) == 0 &&
++		    memcmp(mtod(m, void *), CLLADDR(ifp->if_sadl),
++		    ETHER_ADDR_LEN) != 0))
++			m->m_flags |= M_PROMISC;
++		if_percpuq_enqueue(ifp->if_percpuq, m);
++next:
++		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, RXOFF(idx), BUFSZ,
++		    BUS_DMASYNC_PREREAD);
++		d->d_ctl = (RXBUFLEN << 16) | D_OWN |
++		    (idx == NRXDESC - 1 ? D_WRAP : 0);
++		sc->sc_rxidx = (idx + 1) % NRXDESC;
++	}
++	/* restart the channel if it ran out of descriptors */
++	DMAR(DMA_CH_CFG(RX_CH)) = CH_ENABLE;
++}
++
++static void
++bcmeth_kick(struct bcmeth_softc *sc)
++{
++	int i;
++
++	for (i = 0; i < NIF; i++)
++		if (IFP(sc, i)->if_flags & IFF_RUNNING)
++			if_schedule_deferred_start(IFP(sc, i));
++}
++
++static int
++bcmeth_intr(void *arg)
++{
++	struct bcmeth_softc * const sc = arg;
++	uint32_t st;
++
++	st = DMAR(DMA_CH_INTSTAT(RX_CH));
++	DMAR(DMA_CH_INTSTAT(RX_CH)) = st;
++	if (sc->sc_running == 0)
++		return 1;
++	bcmeth_rxeof(sc);
++	bcmeth_txeof(sc);
++	bcmeth_kick(sc);
++	return 1;
++}
++
++/* "ifconfig bcmeth0 link0": print the DMA and switch state once. */
++static void
++bcmeth_dump(struct bcmeth_softc *sc)
++{
++	const char *xn = device_xname(sc->sc_dev);
++	u_int i, own = 0;
++	int c, pg;
++
++	bcmeth_rac_flush(sc);
++	for (i = 0; i < NRXDESC; i++)
++		own += (sc->sc_rxd[i].d_ctl & D_OWN) != 0;
++	printf("%s: rxidx %u (%u of %u owned by DMA), tx prod %u cons %u "
++	    "cnt %u\n", xn, sc->sc_rxidx, own, NRXDESC, sc->sc_txprod,
++	    sc->sc_txcons, sc->sc_txcnt);
++	printf("%s: rx frames by source port:", xn);
++	for (i = 0; i < 16; i++)
++		if (sc->sc_rxport[i] != 0)
++			printf(" %u:%llu", i,
++			    (unsigned long long)sc->sc_rxport[i]);
++	printf("\n");
++	printf("%s: dma ctrl %08x %08x %08x %08x rst %08x\n", xn,
++	    DMAR(0x00), DMAR(0x04), DMAR(0x08), DMAR(0x0c), DMAR(DMA_CH_RESET));
++	for (c = RX_CH; c <= TX_CH; c++)
++		printf("%s: ch%d cfg %08x ist %08x imk %08x | base %08x "
++		    "state %08x ls %08x ptr %08x\n", xn, c,
++		    DMAR(DMA_CH_CFG(c)), DMAR(DMA_CH_INTSTAT(c)),
++		    DMAR(DMA_CH_INTMASK(c)), DMAR(DMA_ST_BASE(c)),
++		    DMAR(DMA_ST_STATE(c)), DMAR(DMA_ST_LENSTAT(c)),
++		    DMAR(DMA_ST_BUFPTR(c)));
++	printf("%s: sw ptctl %02x %02x %02x %02x imp %02x mode %02x "
++	    "ovr %02x %02x %02x %02x 64 %02x pvlan %03x %03x %03x %03x "
++	    "imp %03x\n", xn,
++	    SW8(0, 0), SW8(0, 1), SW8(0, 2), SW8(0, 3), SW8(0, SW_IMP_CTRL),
++	    SW8(0, SW_MODE), SW8(0, 0x58), SW8(0, 0x59), SW8(0, 0x5a),
++	    SW8(0, 0x5b), SW8(0, 0x64),
++	    SW16(SW_PVLAN_PAGE, 0), SW16(SW_PVLAN_PAGE, 2),
++	    SW16(SW_PVLAN_PAGE, 4), SW16(SW_PVLAN_PAGE, 6),
++	    SW16(SW_PVLAN_PAGE, SW_PVLAN(IMP_PORT)));
++	for (i = 0; i < __arraycount(sc->sc_rxhist); i++) {
++		const uint8_t *b = sc->sc_rxhist[i].b;
++		printf("%s: rxhist %u: ctl %08x sa %02x:%02x:%02x:%02x:%02x:%02x"
++		    " %02x%02x %02x%02x %02x%02x %02x%02x\n", xn, i,
++		    sc->sc_rxhist[i].ctl, b[0], b[1], b[2], b[3], b[4], b[5],
++		    b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13]);
++	}
++	printf("%s: p2: %02x %02x %02x %02x\n", xn,
++	    SW8(2, 0), SW8(2, 1), SW8(2, 2), SW8(2, 3));
++	/* MIB counters of the four ports and of the IMP port */
++	for (pg = 0x20; pg <= 0x28; pg++)
++		for (i = 0; i < 0xc0; i += 0x20)
++			if (pg <= 0x23 || pg == 0x28)
++			printf("%s: mib %02x/%02x: %08x %08x %08x %08x "
++			    "%08x %08x %08x %08x\n", xn, pg, i,
++			    SW32(pg, i), SW32(pg, i + 4), SW32(pg, i + 8),
++			    SW32(pg, i + 12), SW32(pg, i + 16),
++			    SW32(pg, i + 20), SW32(pg, i + 24),
++			    SW32(pg, i + 28));
++}
++
++static int
++bcmeth_ifflags_cb(struct ethercom *ec)
++{
++
++	/* LINK0 only asks for a dump (in the tick); no reset needed */
++	return 0;
++}
++
++static void
++bcmeth_tick(void *arg)
++{
++	struct bcmeth_softc * const sc = arg;
++	uint16_t bmsr, lpa;
++	uint8_t ovr;
++	bool up, fdx, s100;
++	u_int mask;
++	int i, p, phy, s;
++
++	for (p = 0; p < NPORTS; p++) {
++		phy = sc->sc_phybase + p;
++		(void)bcmeth_mdio_read(phy, 1);		/* latched */
++		bmsr = bcmeth_mdio_read(phy, 1);
++		up = (bmsr & 0x0004) != 0;
++		if (up == (sc->sc_link[p] != 0))
++			continue;
++		if (up) {
++			lpa = bcmeth_mdio_read(phy, 4) &
++			    bcmeth_mdio_read(phy, 5);
++			s100 = (lpa & 0x0180) != 0;
++			fdx = (lpa & 0x0100) != 0 ||
++			    (!s100 && (lpa & 0x0040) != 0);
++			ovr = OVR_ENABLE | OVR_LINK | (fdx ? OVR_FDX : 0) |
++			    (s100 ? OVR_100 : 0);
++			SW8(0, SW_PORT_OVERRIDE(p)) = ovr;
++			sc->sc_link[p] = ovr;
++			aprint_normal_dev(sc->sc_dev,
++			    "port %d (%s) link up, %s %s duplex\n", p,
++			    bcmeth_portname(sc, p),
++			    s100 ? "100" : "10", fdx ? "full" : "half");
++		} else {
++			SW8(0, SW_PORT_OVERRIDE(p)) &= ~OVR_LINK;
++			sc->sc_link[p] = 0;
++			aprint_normal_dev(sc->sc_dev, "port %d (%s) link down\n",
++			    p, bcmeth_portname(sc, p));
++		}
++	}
++
++	s = splnet();
++	if ((IFP(sc, IF_LAN)->if_flags & IFF_LINK0) == 0)
++		sc->sc_dumped = false;
++	else if (!sc->sc_dumped) {
++		sc->sc_dumped = true;
++		bcmeth_dump(sc);
++	}
++	if (sc->sc_running) {
++		/* catch frames if an interrupt went missing */
++		bcmeth_rxeof(sc);
++		bcmeth_txeof(sc);
++		bcmeth_kick(sc);
++	}
++	splx(s);
++
++	for (i = 0; i < NIF; i++) {
++		mask = bcmeth_portmask(sc, i);
++		up = false;
++		for (p = 0; p < NPORTS; p++)
++			if ((mask & (1U << p)) && sc->sc_link[p] != 0)
++				up = true;
++		if_link_state_change(IFP(sc, i),
++		    up ? LINK_STATE_UP : LINK_STATE_DOWN);
++	}
++
++	callout_schedule(&sc->sc_tick, hz);
++}
++
++static int
++bcmeth_ioctl(struct ifnet *ifp, u_long cmd, void *data)
++{
++	int s, error;
++
++	s = splnet();
++	error = ether_ioctl(ifp, cmd, data);
++	if (error == ENETRESET)
++		error = 0;	/* the switch forwards all multicast to us */
++	splx(s);
++	return error;
++}
++
++static int
++bcmeth_mediachange(struct ifnet *ifp)
++{
++
++	return 0;
++}
++
++static void
++bcmeth_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
++{
++	struct bcmeth_if * const bi = ifp->if_softc;
++	struct bcmeth_softc * const sc = bi->bi_sc;
++	u_int mask = bcmeth_portmask(sc, bi->bi_idx);
++	int p;
++
++	ifmr->ifm_status = IFM_AVALID;
++	ifmr->ifm_active = IFM_ETHER;
++	for (p = 0; p < NPORTS; p++) {
++		if ((mask & (1U << p)) == 0 || sc->sc_link[p] == 0)
++			continue;
++		ifmr->ifm_status |= IFM_ACTIVE;
++		ifmr->ifm_active |=
++		    ((sc->sc_link[p] & OVR_100) ? IFM_100_TX : IFM_10_T) |
++		    ((sc->sc_link[p] & OVR_FDX) ? IFM_FDX : IFM_HDX);
++		break;
++	}
++}
+diff --git a/sys/arch/evbmips/bcm63381/bcmnand.c b/sys/arch/evbmips/bcm63381/bcmnand.c
+new file mode 100644
+index 000000000..ae2fd6d06
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcmnand.c
+@@ -0,0 +1,640 @@
++/*	$NetBSD$	*/
++
++/*
++ * bcmnand: the SPI NAND flash of the BCM63381 boards (Winbond W25N01GV,
++ * 128 MiB) behind the HS-SPI controller.
++ *
++ * Everything can be read.  Writing and erasing are refused outside one
++ * window, blocks NAND_WR_FIRST to NAND_WR_END - 1 (0x7000000-0x7800000),
++ * which lies after the last partition of the stock firmware and was found
++ * erased: the boot loader, the stock firmware and its settings cannot be
++ * changed through this driver.  The check is made where the program and
++ * erase commands are sent.  No register of the chip is written.
++ *
++ * The chip is on chip select 0.  The controller is used as the stock
++ * firmware left it: its driver runs every device through profile 1, and
++ * so does this one, with the clock (6.25 MHz) and signal settings found
++ * there (about 400 kB/s).  With profile 0, as the boot loader left it,
++ * the chip does not answer.  Only the mode register of the profile and
++ * the ping-pong 0 command are written, and the interrupts of the
++ * controller are masked: the driver polls.
++ *
++ *	/dev/nand0	the data of all pages, 2048 bytes each; whole pages
++ *			can be written to erased pages of the window, and
++ *			are read back and compared
++ *	/dev/nand0o	the pages with their 64 spare bytes (2112 each)
++ *	hw.bcmnand.erase=N	erase block N of the window
++ *
++ * The chip corrects bit errors itself (ECC-E).  A page that it could not
++ * correct is logged and returned as read.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/device.h>
++#include <sys/fcntl.h>
++#include <sys/kmem.h>
++#include <sys/mutex.h>
++#include <sys/sysctl.h>
++#include <sys/uio.h>
++
++#include <mips/cpuregs.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++/* HS-SPI controller */
++#define	HS_GLOBAL_CTRL		0x000
++#define	HS_INT_STATUS		0x008
++#define	 HS_INT_PING0_DONE	0x00000001
++#define	 HS_INT_PING0_ERR	0x00000016	/* ctrl invalid, under, over */
++#define	 HS_INT_CLEAR_ALL	0xff001f1f
++#define	HS_INT_MASK		0x010
++#define	HS_FLASH_CTRL		0x014
++#define	HS_PP0_COMMAND		0x080
++#define	 HS_PP_START_NOW	1
++#define	 HS_PP_PROFILE(n)	((n) << 8)
++#define	 HS_PP_SS(n)		((n) << 12)
++#define	HS_PP0_STATUS		0x084
++#define	HS_PROF_CLK(n)		(0x100 + (n) * 0x20)
++#define	HS_PROF_SIGNAL(n)	(0x104 + (n) * 0x20)
++#define	HS_PROF_MODE(n)		(0x108 + (n) * 0x20)
++#define	 HS_MODE_PREPEND(n)	((uint32_t)(n) << 24)
++#define	 HS_MODE_FILL		0xff
++#define	HS_FIFO0		0x200
++#define	HS_OP_WRITE		(2 << 13)
++#define	HS_OP_READ		(3 << 13)
++#define	HS_MAX_PREPEND		15
++#define	HS_CHUNK		256	/* bytes per transfer; the FIFO has 512 */
++
++#define	NAND_SS			0
++#define	NAND_PROFILE		1	/* as the stock driver */
++
++static struct bcmnand_softc *bcmnand_sc0;
++
++/* SPI NAND commands */
++#define	NAND_CMD_READ_ID	0x9f
++#define	NAND_CMD_GET_FEATURE	0x0f
++#define	NAND_CMD_SET_FEATURE	0x1f
++#define	NAND_CMD_PAGE_READ	0x13
++#define	NAND_CMD_READ		0x03
++#define	NAND_CMD_WRITE_DISABLE	0x04
++#define	NAND_CMD_WRITE_ENABLE	0x06
++#define	NAND_CMD_PROG_LOAD	0x02	/* data into the chip buffer */
++#define	NAND_CMD_PROG_LOAD_MORE	0x84	/* more of it, buffer kept */
++#define	NAND_CMD_PROG_EXEC	0x10	/* chip buffer into a page */
++#define	NAND_CMD_BLOCK_ERASE	0xd8
++
++#define	NAND_REG_PROT		0xa0
++#define	NAND_REG_CONF		0xb0
++#define	 NAND_CONF_ECC		0x10
++#define	 NAND_CONF_BUF		0x08
++#define	NAND_REG_STATUS		0xc0
++#define	 NAND_STATUS_BUSY	0x01
++#define	 NAND_STATUS_WEL	0x02
++#define	 NAND_STATUS_EFAIL	0x04
++#define	 NAND_STATUS_PFAIL	0x08
++#define	 NAND_STATUS_ECC(s)	(((s) >> 4) & 3)
++
++#define	NAND_PAGE		2048
++#define	NAND_SPARE		64
++#define	NAND_PAGES		65536
++#define	NAND_BLOCK_PAGES	64
++
++/* the only blocks that may be programmed or erased */
++#define	NAND_WR_FIRST		896
++#define	NAND_WR_END		960
++/*
++ * Slot 1 of the stock layout, first kernel block to version head block.
++ * Writable only after "sysctl -w hw.bcmnand.slot1=1" (off at boot).
++ */
++#define	NAND_SLOT1_FIRST	288
++#define	NAND_SLOT1_HEAD		425
++/*
++ * Controller setup as the stock Linux leaves it.  CFE leaves global
++ * 0x000d0000 and another clock in profile 1, and the chip then reads as
++ * 0xff; so when the ID is wrong these are written and the ID read again.
++ */
++#define	HS_GLOBAL_STOCK		0x000f0000
++#define	HS_PROF_CLK_STOCK	0x00008020
++#define	HS_PROF_SIGNAL_STOCK	0x0000e004
++static int bcmnand_slot1;
++
++struct bcmnand_softc {
++	device_t	sc_dev;
++	vaddr_t		sc_va;
++	kmutex_t	sc_lock;
++	bool		sc_ok;
++	int		sc_open;
++	int		sc_curpage;	/* page in sc_buf, or -1 */
++	u_int		sc_eccfix;	/* pages the chip corrected */
++	u_int		sc_eccbad;	/* pages it could not */
++	uint8_t		*sc_buf;	/* NAND_PAGE + NAND_SPARE */
++	uint8_t		*sc_wbuf;	/* NAND_PAGE, to be written */
++};
++
++#define	RD(sc, r)	(*(volatile uint32_t *)((sc)->sc_va + (r)))
++#define	WR(sc, r, v)	(*(volatile uint32_t *)((sc)->sc_va + (r)) = (v))
++#define	FIFO(sc)	((volatile uint8_t *)((sc)->sc_va + HS_FIFO0))
++
++static int	bcmnand_match(device_t, cfdata_t, void *);
++static void	bcmnand_attach(device_t, device_t, void *);
++struct bcmnand_softc;
++static void	bcmnand_identify(struct bcmnand_softc *);
++
++CFATTACH_DECL_NEW(bcmnand, sizeof(struct bcmnand_softc),
++    bcmnand_match, bcmnand_attach, NULL, NULL);
++
++extern struct cfdriver bcmnand_cd;
++
++dev_type_open(bcmnandopen);
++dev_type_close(bcmnandclose);
++dev_type_read(bcmnandread);
++dev_type_write(bcmnandwrite);
++
++const struct cdevsw bcmnand_cdevsw = {
++	.d_open = bcmnandopen,
++	.d_close = bcmnandclose,
++	.d_read = bcmnandread,
++	.d_write = bcmnandwrite,
++	.d_ioctl = noioctl,
++	.d_stop = nostop,
++	.d_tty = notty,
++	.d_poll = nopoll,
++	.d_mmap = nommap,
++	.d_kqfilter = nokqfilter,
++	.d_discard = nodiscard,
++	.d_flag = D_OTHER | D_MPSAFE
++};
++
++/*
++ * One SPI transfer with the chip selected throughout: txlen bytes out,
++ * then rxlen bytes in.  With rxlen the bytes out are "prepended" by the
++ * controller (at most 15); without, they are a plain write.
++ */
++static int
++bcmnand_xfer(struct bcmnand_softc *sc, const uint8_t *tx, size_t txlen,
++    uint8_t *rx, size_t rxlen)
++{
++	volatile uint8_t *fifo = FIFO(sc);
++	uint32_t st = 0;
++	uint16_t op;
++	size_t i;
++	int n;
++
++	if (txlen == 0 || rxlen > HS_CHUNK ||
++	    txlen > (rxlen > 0 ? HS_MAX_PREPEND : 3 + HS_CHUNK))
++		return EINVAL;
++
++	WR(sc, HS_INT_STATUS, HS_INT_CLEAR_ALL);
++	if (rxlen > 0) {
++		WR(sc, HS_PROF_MODE(NAND_PROFILE),
++		    HS_MODE_PREPEND(txlen) | HS_MODE_FILL);
++		op = HS_OP_READ | (uint16_t)rxlen;
++	} else {
++		WR(sc, HS_PROF_MODE(NAND_PROFILE), HS_MODE_FILL);
++		op = HS_OP_WRITE | (uint16_t)txlen;
++	}
++	fifo[0] = (uint8_t)(op >> 8);
++	fifo[1] = (uint8_t)op;
++	for (i = 0; i < txlen; i++)
++		fifo[2 + i] = tx[i];
++	WR(sc, HS_PP0_COMMAND, HS_PP_SS(NAND_SS) |
++	    HS_PP_PROFILE(NAND_PROFILE) | HS_PP_START_NOW);
++
++	for (n = 0; n < 20000; n++) {		/* 100 ms at most */
++		st = RD(sc, HS_INT_STATUS);
++		if (st & HS_INT_PING0_DONE)
++			break;
++		delay(5);
++	}
++	if ((st & HS_INT_PING0_DONE) == 0 || (st & HS_INT_PING0_ERR) != 0)
++		return EIO;
++	for (i = 0; i < rxlen; i++)
++		rx[i] = fifo[i];
++	return 0;
++}
++
++static int
++bcmnand_feature(struct bcmnand_softc *sc, uint8_t reg, uint8_t *val)
++{
++	const uint8_t cmd[2] = { NAND_CMD_GET_FEATURE, reg };
++
++	return bcmnand_xfer(sc, cmd, sizeof(cmd), val, 1);
++}
++
++/* a page and its spare bytes into sc_buf */
++static int
++bcmnand_readpage(struct bcmnand_softc *sc, int page)
++{
++	uint8_t cmd[4], st = 0;
++	size_t off, n;
++	int error, i;
++
++	KASSERT(mutex_owned(&sc->sc_lock));
++	if (sc->sc_curpage == page)
++		return 0;
++	sc->sc_curpage = -1;
++
++	cmd[0] = NAND_CMD_PAGE_READ;
++	cmd[1] = 0;
++	cmd[2] = (uint8_t)(page >> 8);
++	cmd[3] = (uint8_t)page;
++	if ((error = bcmnand_xfer(sc, cmd, 4, NULL, 0)) != 0)
++		return error;
++	for (i = 0; i < 2000; i++) {		/* 20 ms at most */
++		if ((error = bcmnand_feature(sc, NAND_REG_STATUS, &st)) != 0)
++			return error;
++		if ((st & NAND_STATUS_BUSY) == 0)
++			break;
++		delay(10);
++	}
++	if (st & NAND_STATUS_BUSY)
++		return EIO;
++
++	for (off = 0; off < NAND_PAGE + NAND_SPARE; off += n) {
++		n = MIN(HS_CHUNK, NAND_PAGE + NAND_SPARE - off);
++		cmd[0] = NAND_CMD_READ;
++		cmd[1] = (uint8_t)(off >> 8);
++		cmd[2] = (uint8_t)off;
++		cmd[3] = 0;			/* dummy byte */
++		if ((error = bcmnand_xfer(sc, cmd, 4, sc->sc_buf + off,
++		    n)) != 0)
++			return error;
++	}
++
++	switch (NAND_STATUS_ECC(st)) {
++	case 0:
++		break;
++	case 1:
++		sc->sc_eccfix++;
++		break;
++	default:
++		if (sc->sc_eccbad++ < 16)
++			device_printf(sc->sc_dev,
++			    "page %d (block %d): not correctable\n",
++			    page, page / NAND_BLOCK_PAGES);
++		break;
++	}
++	sc->sc_curpage = page;
++	return 0;
++}
++
++/* wait for the chip to finish; its status in *st */
++static int
++bcmnand_wait(struct bcmnand_softc *sc, uint8_t *st, int ms)
++{
++	int error, i;
++
++	for (i = 0; i < ms * 20; i++) {
++		if ((error = bcmnand_feature(sc, NAND_REG_STATUS, st)) != 0)
++			return error;
++		if ((*st & NAND_STATUS_BUSY) == 0)
++			return 0;
++		delay(50);
++	}
++	return EIO;
++}
++
++static bool
++bcmnand_writable(int page)
++{
++	const int block = page / NAND_BLOCK_PAGES;
++
++	if (page < 0)
++		return false;
++	if (block >= NAND_WR_FIRST && block < NAND_WR_END)
++		return true;
++	return bcmnand_slot1 == 1 &&
++	    block >= NAND_SLOT1_FIRST && block <= NAND_SLOT1_HEAD;
++}
++
++/*
++ * Program or erase: write enable, the command with its page address,
++ * then the result.  The window is checked here, next to the command.
++ */
++static int
++bcmnand_commit(struct bcmnand_softc *sc, uint8_t op, int page, int ms,
++    uint8_t failbit)
++{
++	const uint8_t wren = NAND_CMD_WRITE_ENABLE;
++	const uint8_t wrdi = NAND_CMD_WRITE_DISABLE;
++	uint8_t cmd[4], st = 0;
++	int error;
++
++	KASSERT(op == NAND_CMD_PROG_EXEC || op == NAND_CMD_BLOCK_ERASE);
++	if (!bcmnand_writable(page))
++		return EPERM;
++	if ((error = bcmnand_xfer(sc, &wren, 1, NULL, 0)) != 0)
++		return error;
++	if ((error = bcmnand_feature(sc, NAND_REG_STATUS, &st)) != 0 ||
++	    (st & (NAND_STATUS_WEL | NAND_STATUS_BUSY)) != NAND_STATUS_WEL) {
++		(void)bcmnand_xfer(sc, &wrdi, 1, NULL, 0);
++		return error != 0 ? error : EIO;
++	}
++	cmd[0] = op;
++	cmd[1] = 0;
++	cmd[2] = (uint8_t)(page >> 8);
++	cmd[3] = (uint8_t)page;
++	if (!bcmnand_writable((cmd[2] << 8) | cmd[3]))
++		return EPERM;
++	sc->sc_curpage = -1;
++	if ((error = bcmnand_xfer(sc, cmd, 4, NULL, 0)) != 0) {
++		(void)bcmnand_xfer(sc, &wrdi, 1, NULL, 0);
++		return error;
++	}
++	if ((error = bcmnand_wait(sc, &st, ms)) != 0)
++		return error;
++	if (st & failbit) {
++		device_printf(sc->sc_dev, "%s of page %d failed, status "
++		    "0x%02x\n", op == NAND_CMD_BLOCK_ERASE ? "erase" :
++		    "program", page, st);
++		return EIO;
++	}
++	return 0;
++}
++
++static int
++bcmnand_erase(struct bcmnand_softc *sc, int block)
++{
++
++	KASSERT(mutex_owned(&sc->sc_lock));
++	if (!bcmnand_writable(block * NAND_BLOCK_PAGES))
++		return EPERM;
++	return bcmnand_commit(sc, NAND_CMD_BLOCK_ERASE,
++	    block * NAND_BLOCK_PAGES, 100, NAND_STATUS_EFAIL);
++}
++
++/* sc_wbuf into an erased page of the window, and compare */
++static int
++bcmnand_program(struct bcmnand_softc *sc, int page)
++{
++	const uint8_t wren = NAND_CMD_WRITE_ENABLE;
++	const uint8_t wrdi = NAND_CMD_WRITE_DISABLE;
++	uint8_t cmd[3 + HS_CHUNK];
++	size_t off, n, i;
++	int error;
++
++	KASSERT(mutex_owned(&sc->sc_lock));
++	if (!bcmnand_writable(page))
++		return EPERM;
++	/* only onto an erased page: no bits are cleared twice */
++	sc->sc_curpage = -1;
++	if ((error = bcmnand_readpage(sc, page)) != 0)
++		return error;
++	for (i = 0; i < NAND_PAGE + NAND_SPARE; i++)
++		if (sc->sc_buf[i] != 0xff)
++			return EEXIST;
++
++	/* the chip takes data only after a write enable */
++	if ((error = bcmnand_xfer(sc, &wren, 1, NULL, 0)) != 0)
++		return error;
++
++	/*
++	 * The data into the buffer of the chip.  The first load fills the
++	 * rest of that buffer with ff, the others keep it.  Nothing is
++	 * loaded for the spare bytes: the chip adds its ECC there.
++	 */
++	for (off = 0; off < NAND_PAGE; off += n) {
++		n = MIN(HS_CHUNK, NAND_PAGE - off);
++		cmd[0] = off == 0 ? NAND_CMD_PROG_LOAD :
++		    NAND_CMD_PROG_LOAD_MORE;
++		cmd[1] = (uint8_t)(off >> 8);
++		cmd[2] = (uint8_t)off;
++		memcpy(cmd + 3, sc->sc_wbuf + off, n);
++		if ((error = bcmnand_xfer(sc, cmd, 3 + n, NULL, 0)) != 0) {
++			(void)bcmnand_xfer(sc, &wrdi, 1, NULL, 0);
++			return error;
++		}
++	}
++	if ((error = bcmnand_commit(sc, NAND_CMD_PROG_EXEC, page, 10,
++	    NAND_STATUS_PFAIL)) != 0)
++		return error;
++
++	if ((error = bcmnand_readpage(sc, page)) != 0)
++		return error;
++	if (memcmp(sc->sc_buf, sc->sc_wbuf, NAND_PAGE) != 0) {
++		device_printf(sc->sc_dev, "page %d reads back different\n",
++		    page);
++		return EIO;
++	}
++	return 0;
++}
++
++static int
++bcmnand_sysctl_erase(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bcmnand_softc *sc = bcmnand_sc0;
++	int error, block = -1;
++
++	node.sysctl_data = &block;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error != 0 || newp == NULL)
++		return error;
++	if (sc == NULL || !sc->sc_ok)
++		return ENXIO;
++	mutex_enter(&sc->sc_lock);
++	error = bcmnand_erase(sc, block);
++	mutex_exit(&sc->sc_lock);
++	return error;
++}
++
++SYSCTL_SETUP(sysctl_bcmnand_setup, "sysctl hw.bcmnand subtree setup")
++{
++	const struct sysctlnode *node;
++
++	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "bcmnand",
++	    NULL, NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
++		return;
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
++	    "slot1", SYSCTL_DESCR("allow writes to slot 1, blocks 288 to 425"),
++	    NULL, 0, &bcmnand_slot1, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
++	    "erase", NULL, bcmnand_sysctl_erase, 0, NULL, 0, CTL_CREATE,
++	    CTL_EOL);
++}
++
++static int
++bcmnand_match(device_t parent, cfdata_t cf, void *aux)
++{
++	struct mainbus_attach_args * const maa = aux;
++
++	return strcmp(maa->ma_name, cf->cf_name) == 0;
++}
++
++static void
++bcmnand_attach(device_t parent, device_t self, void *aux)
++{
++	struct bcmnand_softc * const sc = device_private(self);
++	struct mainbus_attach_args * const maa = aux;
++	sc->sc_dev = self;
++	sc->sc_va = MIPS_PHYS_TO_KSEG1(maa->ma_addr);
++	sc->sc_curpage = -1;
++	mutex_init(&sc->sc_lock, MUTEX_DEFAULT, IPL_NONE);
++
++	aprint_normal(": HS-SPI, global 0x%08x clk 0x%08x signal 0x%08x "
++	    "mode 0x%08x\n", RD(sc, HS_GLOBAL_CTRL),
++	    RD(sc, HS_PROF_CLK(NAND_PROFILE)),
++	    RD(sc, HS_PROF_SIGNAL(NAND_PROFILE)),
++	    RD(sc, HS_PROF_MODE(NAND_PROFILE)));
++
++	WR(sc, HS_INT_MASK, 0);		/* polled */
++	bcmnand_sc0 = sc;
++	bcmnand_identify(sc);
++}
++
++/* is the chip there, and in the state the driver reads it in? */
++static void
++bcmnand_identify(struct bcmnand_softc *sc)
++{
++	device_t self = sc->sc_dev;
++	const uint8_t idcmd[2] = { NAND_CMD_READ_ID, 0 };
++	uint8_t id[3] = { 0, 0, 0 }, prot = 0, conf = 0, st = 0;
++
++	sc->sc_ok = false;
++	sc->sc_curpage = -1;
++	if (bcmnand_xfer(sc, idcmd, sizeof(idcmd), id, sizeof(id)) != 0 ||
++	    id[0] != 0xef || id[1] != 0xaa || id[2] != 0x21) {
++		/* not started from the stock Linux: set the controller up */
++		device_printf(self, "ID %02x %02x %02x, setting up the "
++		    "controller\n", id[0], id[1], id[2]);
++		WR(sc, HS_GLOBAL_CTRL, HS_GLOBAL_STOCK);
++		WR(sc, HS_PROF_CLK(NAND_PROFILE), HS_PROF_CLK_STOCK);
++		WR(sc, HS_PROF_SIGNAL(NAND_PROFILE), HS_PROF_SIGNAL_STOCK);
++		id[0] = id[1] = id[2] = 0;
++		if (bcmnand_xfer(sc, idcmd, sizeof(idcmd), id,
++		    sizeof(id)) != 0) {
++			device_printf(self, "no answer to read ID (status "
++			    "0x%08x)\n", RD(sc, HS_INT_STATUS));
++			return;
++		}
++	}
++	if (id[0] != 0xef || id[1] != 0xaa || id[2] != 0x21) {
++		device_printf(self, "ID %02x %02x %02x is not a W25N01GV\n",
++		    id[0], id[1], id[2]);
++		return;
++	}
++	if (bcmnand_feature(sc, NAND_REG_PROT, &prot) != 0 ||
++	    bcmnand_feature(sc, NAND_REG_CONF, &conf) != 0 ||
++	    bcmnand_feature(sc, NAND_REG_STATUS, &st) != 0) {
++		device_printf(self, "status registers do not read\n");
++		return;
++	}
++	device_printf(self, "Winbond W25N01GV, 128 MiB; "
++	    "protection 0x%02x configuration 0x%02x status 0x%02x\n",
++	    prot, conf, st);
++	if ((conf & (NAND_CONF_ECC | NAND_CONF_BUF)) !=
++	    (NAND_CONF_ECC | NAND_CONF_BUF)) {
++		/*
++		 * CFE turns the chip's ECC off (0x08); the vendor Linux
++		 * runs with ECC and buffer mode on (0x18).  This register
++		 * is volatile; the three one-time-programmable bits stay 0.
++		 */
++		const uint8_t setf[3] = { NAND_CMD_SET_FEATURE, NAND_REG_CONF,
++		    NAND_CONF_ECC | NAND_CONF_BUF };
++
++		if (bcmnand_xfer(sc, setf, sizeof(setf), NULL, 0) != 0 ||
++		    bcmnand_feature(sc, NAND_REG_CONF, &conf) != 0 ||
++		    conf != (NAND_CONF_ECC | NAND_CONF_BUF)) {
++			device_printf(self, "ECC or buffer mode is off "
++			    "(0x%02x): not reading\n", conf);
++			return;
++		}
++		device_printf(self, "ECC and buffer mode turned on\n");
++	}
++	if (sc->sc_buf == NULL) {
++		sc->sc_buf = kmem_alloc(NAND_PAGE + NAND_SPARE, KM_SLEEP);
++		sc->sc_wbuf = kmem_alloc(NAND_PAGE, KM_SLEEP);
++	}
++	sc->sc_ok = true;
++}
++
++
++int
++bcmnandopen(dev_t dev, int flag, int mode, struct lwp *l)
++{
++	struct bcmnand_softc *sc =
++	    device_lookup_private(&bcmnand_cd, minor(dev) >> 1);
++
++	if (sc == NULL || !sc->sc_ok)
++		return ENXIO;
++	if ((flag & FWRITE) && (minor(dev) & 1))
++		return EROFS;
++	return 0;
++}
++
++int
++bcmnandclose(dev_t dev, int flag, int mode, struct lwp *l)
++{
++
++	return 0;
++}
++
++int
++bcmnandread(dev_t dev, struct uio *uio, int flag)
++{
++	struct bcmnand_softc *sc =
++	    device_lookup_private(&bcmnand_cd, minor(dev) >> 1);
++	const size_t psize = (minor(dev) & 1) ? NAND_PAGE + NAND_SPARE :
++	    NAND_PAGE;
++	size_t poff, n;
++	int error = 0, page;
++
++	if (sc == NULL || !sc->sc_ok)
++		return ENXIO;
++	if (uio->uio_offset < 0)
++		return EINVAL;
++
++	while (uio->uio_resid > 0 &&
++	    uio->uio_offset < (off_t)psize * NAND_PAGES) {
++		page = (int)(uio->uio_offset / psize);
++		poff = (size_t)(uio->uio_offset % psize);
++		n = MIN(psize - poff, uio->uio_resid);
++		mutex_enter(&sc->sc_lock);
++		error = bcmnand_readpage(sc, page);
++		if (error == 0)
++			error = uiomove(sc->sc_buf + poff, n, uio);
++		mutex_exit(&sc->sc_lock);
++		if (error != 0)
++			break;
++	}
++	return error;
++}
++
++/* whole pages, onto erased pages of the window */
++int
++bcmnandwrite(dev_t dev, struct uio *uio, int flag)
++{
++	struct bcmnand_softc *sc =
++	    device_lookup_private(&bcmnand_cd, minor(dev) >> 1);
++	int error = 0, page;
++
++	if (sc == NULL || !sc->sc_ok)
++		return ENXIO;
++	if (minor(dev) & 1)
++		return EROFS;
++	if (uio->uio_offset < 0 || uio->uio_offset % NAND_PAGE != 0 ||
++	    uio->uio_resid % NAND_PAGE != 0)
++		return EINVAL;
++
++	while (uio->uio_resid > 0) {
++		if (uio->uio_offset >= (off_t)NAND_PAGE * NAND_PAGES)
++			return ENOSPC;
++		page = (int)(uio->uio_offset / NAND_PAGE);
++		if (!bcmnand_writable(page))
++			return EPERM;
++		mutex_enter(&sc->sc_lock);
++		error = uiomove(sc->sc_wbuf, NAND_PAGE, uio);
++		if (error == 0)
++			error = bcmnand_program(sc, page);
++		mutex_exit(&sc->sc_lock);
++		if (error != 0)
++			break;
++	}
++	return error;
++}
+diff --git a/sys/arch/evbmips/bcm63381/bcmpcie.c b/sys/arch/evbmips/bcm63381/bcmpcie.c
+new file mode 100644
+index 000000000..9dc58a07f
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcmpcie.c
+@@ -0,0 +1,356 @@
++/*	$NetBSD$	*/
++
++/*
++ * BCM63381 PCIe root complex.
++ *
++ * The board has one PCIe lane with the Broadcom BCM43227 Wi-Fi chip behind
++ * it.  The stock Linux (which loads this kernel with spkboot.ko) has
++ * already brought up the link and assigned the device's BAR, so this
++ * driver only provides configuration space access, the memory window and
++ * the interrupt; it does not reset or train the link.
++ *
++ * Configuration space (from the stock kernel's bcm63xx_pciebios_read):
++ *	bus 1 (the root port itself, device 0 only): base + reg
++ *	bus 2.. (behind the root port): write bus<<20 | dev<<15 | fn<<12 to
++ *	    base + 0x9000, then access base + 0x8000 + reg.
++ *	A read of 0xdeaddead means no device answered.
++ * Link state: bit 13 of base + 0x1048.
++ *
++ * Bus numbers follow the stock kernel (root port on bus 1, Wi-Fi on bus 2),
++ * because the root port's bus number registers were set up that way.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/bus.h>
++#include <sys/device.h>
++#include <sys/intr.h>
++#include <sys/mutex.h>
++#include <sys/systm.h>
++
++#include <mips/cpuregs.h>
++
++#include <dev/pci/pcireg.h>
++#include <dev/pci/pcivar.h>
++#include <dev/pci/pcidevs.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++#define	PCIE_RC_BUS		1
++#define	PCIE_EXT_CFG_DATA	0x8000
++#define	PCIE_EXT_CFG_INDEX	0x9000
++#define	PCIE_DL_STATUS		0x1048
++#define	 PCIE_DL_LINK_UP	0x2000
++#define	PCIE_REG_SIZE		0xa000
++#define	MISC_PCIE_CTRL		0x0200	/* SoC miscPCIECtrl */
++#define	 MISC_PCIE_CORE_RESET_N	0x00000001
++
++#define	PCIE_NOANSWER		0xdeaddeadU
++
++struct bcmpcie_softc {
++	device_t		sc_dev;
++	bus_space_tag_t		sc_bst;
++	bus_space_handle_t	sc_bsh;
++	kmutex_t		sc_lock;
++	int			sc_irq;
++	bool			sc_was_reset;	/* we released the core reset */
++	struct mips_pci_chipset	sc_pc;
++};
++
++static int	bcmpcie_match(device_t, cfdata_t, void *);
++static void	bcmpcie_attach(device_t, device_t, void *);
++
++CFATTACH_DECL_NEW(bcmpcie, sizeof(struct bcmpcie_softc),
++    bcmpcie_match, bcmpcie_attach, NULL, NULL);
++
++static inline uint32_t
++rd(struct bcmpcie_softc *sc, bus_size_t o)
++{
++	return bus_space_read_4(sc->sc_bst, sc->sc_bsh, o);
++}
++
++static inline void
++wr(struct bcmpcie_softc *sc, bus_size_t o, uint32_t v)
++{
++	bus_space_write_4(sc->sc_bst, sc->sc_bsh, o, v);
++}
++
++static bool
++bcmpcie_link_up(struct bcmpcie_softc *sc)
++{
++	return (rd(sc, PCIE_DL_STATUS) & PCIE_DL_LINK_UP) != 0;
++}
++
++static void
++bcmpcie_attach_hook(device_t parent, device_t self,
++    struct pcibus_attach_args *pba)
++{
++}
++
++static int
++bcmpcie_bus_maxdevs(void *v, int bus)
++{
++	/* a PCIe link has one device; the root port bus has only itself */
++	return 1;
++}
++
++static pcitag_t
++bcmpcie_make_tag(void *v, int bus, int dev, int fn)
++{
++	return (bus << 16) | (dev << 11) | (fn << 8);
++}
++
++static void
++bcmpcie_decompose_tag(void *v, pcitag_t tag, int *bp, int *dp, int *fp)
++{
++	if (bp != NULL)
++		*bp = (tag >> 16) & 0xff;
++	if (dp != NULL)
++		*dp = (tag >> 11) & 0x1f;
++	if (fp != NULL)
++		*fp = (tag >> 8) & 0x7;
++}
++
++/* offset of the config register, or -1 if there is nothing to access */
++static int
++bcmpcie_cfg_off(struct bcmpcie_softc *sc, pcitag_t tag, int reg)
++{
++	int bus, dev, fn;
++
++	if (reg < 0 || reg >= PCI_EXTCONF_SIZE || (reg & 3) != 0)
++		return -1;
++	bcmpcie_decompose_tag(sc, tag, &bus, &dev, &fn);
++	if (dev != 0 || bus < PCIE_RC_BUS)
++		return -1;
++	if (bus == PCIE_RC_BUS)
++		return reg;
++	if (!bcmpcie_link_up(sc))
++		return -1;
++	wr(sc, PCIE_EXT_CFG_INDEX, (bus << 20) | (dev << 15) | (fn << 12));
++	return PCIE_EXT_CFG_DATA + reg;
++}
++
++static pcireg_t
++bcmpcie_conf_read(void *v, pcitag_t tag, int reg)
++{
++	struct bcmpcie_softc *sc = v;
++	pcireg_t val = 0xffffffff;
++	int off;
++
++	mutex_spin_enter(&sc->sc_lock);
++	if ((off = bcmpcie_cfg_off(sc, tag, reg)) >= 0) {
++		val = rd(sc, off);
++		if (val == PCIE_NOANSWER)
++			val = 0xffffffff;
++	}
++	mutex_spin_exit(&sc->sc_lock);
++	return val;
++}
++
++static void
++bcmpcie_conf_write(void *v, pcitag_t tag, int reg, pcireg_t val)
++{
++	struct bcmpcie_softc *sc = v;
++	int off;
++
++	mutex_spin_enter(&sc->sc_lock);
++	if ((off = bcmpcie_cfg_off(sc, tag, reg)) >= 0)
++		wr(sc, off, val);
++	mutex_spin_exit(&sc->sc_lock);
++}
++
++static int
++bcmpcie_intr_map(const struct pci_attach_args *pa, pci_intr_handle_t *ihp)
++{
++	struct bcmpcie_softc *sc = pa->pa_pc->pc_intr_v;
++
++	/* everything behind the root port shares the one PCIe interrupt */
++	*ihp = sc->sc_irq;
++	return 0;
++}
++
++static const char *
++bcmpcie_intr_string(void *v, pci_intr_handle_t ih, char *buf, size_t len)
++{
++	snprintf(buf, len, "irq %lu", ih + 8);
++	return buf;
++}
++
++static const struct evcnt *
++bcmpcie_intr_evcnt(void *v, pci_intr_handle_t ih)
++{
++	return NULL;
++}
++
++static void *
++bcmpcie_intr_establish(void *v, pci_intr_handle_t ih, int ipl,
++    int (*func)(void *), void *arg)
++{
++	return evbmips_intr_establish((int)ih, func, arg);
++}
++
++static void
++bcmpcie_intr_disestablish(void *v, void *cookie)
++{
++	evbmips_intr_disestablish(cookie);
++}
++
++static void
++bcmpcie_conf_interrupt(void *v, int bus, int dev, int pin, int swiz,
++    int *iline)
++{
++}
++
++/*
++ * After a core reset the root port is blank.  Give it what the stock
++ * Linux gives it (values read back from a Linux-started board): bridge
++ * class, bus numbers 1/2/2, the 0xa0000000 memory window towards the
++ * device and RC BAR1 over the RAM for the device's DMA.
++ */
++static void
++bcmpcie_bridge_init(struct bcmpcie_softc *sc)
++{
++
++	aprint_normal("bcmpcie: reset state: 4008 %08x 4068 %08x 406c %08x "
++	    "0408 %08x 040c %08x 830c %08x\n", rd(sc, 0x4008), rd(sc, 0x4068),
++	    rd(sc, 0x406c), rd(sc, 0x0408), rd(sc, 0x040c), rd(sc, 0x830c));
++	wr(sc, 0x8314, 0x1e);			/* unmask INTA..INTD */
++	wr(sc, 0x043c, (rd(sc, 0x043c) & ~0x00ffffffU) | 0x060400);
++	wr(sc, 0x400c, 0xa0000000);		/* CPU to PCIe window 0 */
++	wr(sc, 0x4070, 0xbff0a000);		/* its base and limit */
++	wr(sc, 0x402c, 0x0000000d);		/* RC BAR1: RAM at 0, 128 MB */
++	wr(sc, 0x0018, 0x00020201);		/* buses 1, 2, 2 */
++	wr(sc, 0x0020, 0xa000a000);		/* memory base and limit */
++	wr(sc, 0x0024, 0x0001fff1);		/* no prefetchable window */
++	wr(sc, 0x0004, rd(sc, 0x0004) | PCI_COMMAND_MEM_ENABLE |
++	    PCI_COMMAND_MASTER_ENABLE);
++}
++
++/*
++ * The device on bus 2 is the Wi-Fi chip: print its ID and BAR0 and stop
++ * its DMA.
++ */
++static void
++bcmpcie_probe_wifi(struct bcmpcie_softc *sc)
++{
++	pcitag_t tag = bcmpcie_make_tag(sc, PCIE_RC_BUS + 1, 0, 0);
++	pcireg_t id, bar, win, cmd;
++
++	id = bcmpcie_conf_read(sc, tag, PCI_ID_REG);
++	bar = bcmpcie_conf_read(sc, tag, PCI_BAR(0));
++	win = bcmpcie_conf_read(sc, tag, 0x80);
++	aprint_normal_dev(sc->sc_dev, "bus %d: id 0x%08x bar0 0x%08x "
++	    "bar0win 0x%08x\n", PCIE_RC_BUS + 1, id, bar, win);
++	if (id != 0xffffffff && sc->sc_was_reset &&
++	    PCI_MAPREG_MEM_ADDR(bar) == 0) {
++		/* nobody gave the chip an address: use the one Linux uses */
++		bcmpcie_conf_write(sc, tag, PCI_BAR(0), 0xa0000004);
++		bcmpcie_conf_write(sc, tag, PCI_BAR(1), 0);
++		bcmpcie_conf_write(sc, tag, PCI_COMMAND_STATUS_REG,
++		    bcmpcie_conf_read(sc, tag, PCI_COMMAND_STATUS_REG) |
++		    PCI_COMMAND_MEM_ENABLE);
++		bar = bcmpcie_conf_read(sc, tag, PCI_BAR(0));
++		aprint_normal_dev(sc->sc_dev, "bar0 set to 0x%08x\n", bar);
++	}
++	if (id == 0xffffffff || PCI_MAPREG_MEM_ADDR(bar) == 0)
++		return;
++	/*
++	 * The stock wl driver may have left the chip receiving into Linux
++	 * buffers; stop its DMA until a NetBSD driver takes it over.
++	 */
++	cmd = bcmpcie_conf_read(sc, tag, PCI_COMMAND_STATUS_REG);
++	bcmpcie_conf_write(sc, tag, PCI_COMMAND_STATUS_REG,
++	    (cmd & 0xffff & ~PCI_COMMAND_MASTER_ENABLE) |
++	    PCI_COMMAND_MEM_ENABLE);
++	aprint_normal_dev(sc->sc_dev, "command 0x%04x, bus master off\n",
++	    cmd & 0xffff);
++}
++
++static int
++bcmpcie_match(device_t parent, cfdata_t cf, void *aux)
++{
++	struct mainbus_attach_args *maa = aux;
++
++	return strcmp(maa->ma_name, "bcmpcie") == 0;
++}
++
++static void
++bcmpcie_attach(device_t parent, device_t self, void *aux)
++{
++	struct bcmpcie_softc *sc = device_private(self);
++	struct mainbus_attach_args *maa = aux;
++	struct mips_pci_chipset *pc = &sc->sc_pc;
++	struct pcibus_attach_args pba;
++	pcireg_t id;
++
++	sc->sc_dev = self;
++	sc->sc_bst = maa->ma_iot;
++	sc->sc_irq = maa->ma_irq;
++	mutex_init(&sc->sc_lock, MUTEX_DEFAULT, IPL_HIGH);
++
++	if (bus_space_map(sc->sc_bst, maa->ma_addr, PCIE_REG_SIZE, 0,
++	    &sc->sc_bsh) != 0) {
++		aprint_error(": can't map registers\n");
++		return;
++	}
++
++	pc->pc_conf_v = sc;
++	pc->pc_attach_hook = bcmpcie_attach_hook;
++	pc->pc_bus_maxdevs = bcmpcie_bus_maxdevs;
++	pc->pc_make_tag = bcmpcie_make_tag;
++	pc->pc_decompose_tag = bcmpcie_decompose_tag;
++	pc->pc_conf_read = bcmpcie_conf_read;
++	pc->pc_conf_write = bcmpcie_conf_write;
++	pc->pc_intr_v = sc;
++	pc->pc_intr_map = bcmpcie_intr_map;
++	pc->pc_intr_string = bcmpcie_intr_string;
++	pc->pc_intr_evcnt = bcmpcie_intr_evcnt;
++	pc->pc_intr_establish = bcmpcie_intr_establish;
++	pc->pc_intr_disestablish = bcmpcie_intr_disestablish;
++	pc->pc_conf_interrupt = bcmpcie_conf_interrupt;
++
++	/*
++	 * CFE leaves the PCIe core in reset (Linux releases it).  Release
++	 * it and give the link time to train.
++	 */
++	if ((BCM63381_REG(MISC_PCIE_CTRL) & MISC_PCIE_CORE_RESET_N) == 0) {
++		int i;
++
++		BCM63381_REG(MISC_PCIE_CTRL) |= MISC_PCIE_CORE_RESET_N;
++		for (i = 0; i < 500 && !bcmpcie_link_up(sc); i++)
++			DELAY(1000);
++		sc->sc_was_reset = true;
++		DELAY(100000);
++	}
++
++	if (sc->sc_was_reset)
++		bcmpcie_bridge_init(sc);
++
++	id = bcmpcie_conf_read(sc, bcmpcie_make_tag(sc, PCIE_RC_BUS, 0, 0),
++	    PCI_ID_REG);
++	aprint_normal(": PCIe root port %04x:%04x, link %s\n",
++	    PCI_VENDOR(id), PCI_PRODUCT(id),
++	    bcmpcie_link_up(sc) ? "up" : "down");
++	if (PCI_VENDOR(id) != PCI_VENDOR_BROADCOM) {
++		aprint_error_dev(self, "root port does not answer\n");
++		return;
++	}
++
++	bcmpcie_probe_wifi(sc);
++
++	memset(&pba, 0, sizeof(pba));
++	pba.pba_memt = &bcm63381_configuration.bc_pcimemt;
++	pba.pba_iot = &bcm63381_configuration.bc_pcimemt;	/* no I/O space */
++	pba.pba_dmat = maa->ma_dmat;
++	pba.pba_dmat64 = maa->ma_dmat;
++	pba.pba_pc = pc;
++	pba.pba_flags = PCI_FLAGS_MEM_OKAY;
++	pba.pba_bus = PCIE_RC_BUS;
++	pba.pba_bridgetag = NULL;
++
++	config_found(self, &pba, pcibusprint,
++	    CFARGS(.iattr = "pcibus"));
++}
+diff --git a/sys/arch/evbmips/bcm63381/bcmuart.c b/sys/arch/evbmips/bcm63381/bcmuart.c
+new file mode 100644
+index 000000000..f31959201
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcmuart.c
+@@ -0,0 +1,516 @@
++/*	$NetBSD$	*/
++
++/*
++ * Broadcom BCM63xx on-chip UART (not 16550 compatible).
++ *
++ * Register layout from the Broadcom UartChannel structure, confirmed on
++ * the Speedport Entry 2i: CTL 0x00 (BRGEN/TXEN/RXEN, 8N1), BAUD 0x04,
++ * MCTL 0x08 (TX fill 28:24, RX fill 20:16, FIFO thresholds 15:8),
++ * IR 0x10 (mask 31:16, status 15:0), FIFO 0x14 (data in 7:0).
++ *
++ * The baud rate generator is left as CFE and Linux programmed it
++ * (115200 8N1); termios speed changes are accepted but ignored.
++ *
++ * RX is interrupt driven (RXFIFONE, RXTIMEOUT) into a ring buffer that a
++ * soft interrupt hands to the line discipline.  TX fills the 16-byte
++ * FIFO and enables TXFIFOEMT until the current block is gone.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/device.h>
++#include <sys/file.h>
++#include <sys/intr.h>
++#include <sys/ioctl.h>
++#include <sys/kauth.h>
++#include <sys/kernel.h>
++#include <sys/mutex.h>
++#include <sys/proc.h>
++#include <sys/tty.h>
++
++#include <dev/cons.h>
++
++#include <mips/cpuregs.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++#define	BCMUART_RBUF_SIZE	1024	/* power of two */
++
++struct bcmuart_softc {
++	device_t		sc_dev;
++	struct tty		*sc_tty;
++	vaddr_t			sc_va;
++	void			*sc_ih;
++	void			*sc_si;
++	kmutex_t		sc_lock;
++
++	/* RX ring, filled at interrupt level, drained by the softint */
++	uint16_t		sc_rbuf[BCMUART_RBUF_SIZE];
++	volatile u_int		sc_rput, sc_rget;
++	u_int			sc_rovfl;
++
++	/* TX block taken from the tty output queue */
++	const u_char		*sc_tba;
++	u_int			sc_tbc;		/* bytes left to put in FIFO */
++	u_int			sc_tlen;	/* whole block, for ndflush */
++	bool			sc_tx_busy;
++	bool			sc_tx_done;
++};
++
++static int	bcmuart_match(device_t, cfdata_t, void *);
++static void	bcmuart_attach(device_t, device_t, void *);
++static int	bcmuart_intr(void *);
++static void	bcmuart_softintr(void *);
++static void	bcmuart_start(struct tty *);
++static int	bcmuart_param(struct tty *, struct termios *);
++
++CFATTACH_DECL_NEW(bcmuart, sizeof(struct bcmuart_softc),
++    bcmuart_match, bcmuart_attach, NULL, NULL);
++
++extern struct cfdriver bcmuart_cd;
++
++dev_type_open(bcmuartopen);
++dev_type_close(bcmuartclose);
++dev_type_read(bcmuartread);
++dev_type_write(bcmuartwrite);
++dev_type_ioctl(bcmuartioctl);
++dev_type_stop(bcmuartstop);
++dev_type_tty(bcmuarttty);
++dev_type_poll(bcmuartpoll);
++
++const struct cdevsw bcmuart_cdevsw = {
++	.d_open = bcmuartopen,
++	.d_close = bcmuartclose,
++	.d_read = bcmuartread,
++	.d_write = bcmuartwrite,
++	.d_ioctl = bcmuartioctl,
++	.d_stop = bcmuartstop,
++	.d_tty = bcmuarttty,
++	.d_poll = bcmuartpoll,
++	.d_mmap = nommap,
++	.d_kqfilter = ttykqfilter,
++	.d_discard = nodiscard,
++	.d_flag = D_TTY
++};
++
++/* Console state; the console UART is unit 0. */
++static vaddr_t bcmuart_cn_va = MIPS_PHYS_TO_KSEG1(BCM63381_UART0_BASE);
++static bool bcmuart_is_console;
++
++#define	RD(va, r)	(*(volatile uint32_t *)((va) + (r)))
++#define	WR(va, r, v)	(*(volatile uint32_t *)((va) + (r)) = (v))
++
++/*
++ * Polled primitives, usable before and without the attached device.
++ */
++void
++bcmuart_early_putc(int c)
++{
++	const vaddr_t va = bcmuart_cn_va;
++	int timo = 1000000;
++
++	while (UART_MCTL_TXFIFOFILL(RD(va, UART_MCTL)) >=
++	    BCM63381_UART_FIFO_SIZE - 1 && --timo > 0)
++		continue;
++	WR(va, UART_FIFO, (uint32_t)c & 0xff);
++}
++
++static void
++bcmuart_cnputc(dev_t dev, int c)
++{
++	const vaddr_t va = bcmuart_cn_va;
++	int s, timo;
++
++	s = splhigh();
++	bcmuart_early_putc(c);
++	/* wait until it is on the wire so that a following reset keeps it */
++	timo = 1000000;
++	while ((RD(va, UART_IR) & UART_IR_STAT(UART_INT_TXFIFOEMT)) == 0 &&
++	    --timo > 0)
++		continue;
++	splx(s);
++}
++
++static int
++bcmuart_cngetc(dev_t dev)
++{
++	const vaddr_t va = bcmuart_cn_va;
++	int s, c;
++
++	s = splhigh();
++	while (UART_MCTL_RXFIFOFILL(RD(va, UART_MCTL)) == 0)
++		continue;
++	c = UART_FIFO_DATA(RD(va, UART_FIFO));
++	splx(s);
++	return c;
++}
++
++static void
++bcmuart_cnpollc(dev_t dev, int on)
++{
++}
++
++static struct consdev bcmuart_cons = {
++	.cn_getc = bcmuart_cngetc,
++	.cn_putc = bcmuart_cnputc,
++	.cn_pollc = bcmuart_cnpollc,
++	.cn_dev = NODEV,
++	.cn_pri = CN_REMOTE
++};
++
++void
++bcmuart_cnattach(paddr_t pa)
++{
++
++	bcmuart_cn_va = MIPS_PHYS_TO_KSEG1(pa);
++	bcmuart_is_console = true;
++	cn_tab = &bcmuart_cons;
++}
++
++/*
++ * Autoconfiguration.
++ */
++static int
++bcmuart_match(device_t parent, cfdata_t cf, void *aux)
++{
++	struct mainbus_attach_args * const maa = aux;
++
++	return strcmp(maa->ma_name, cf->cf_name) == 0;
++}
++
++static void
++bcmuart_attach(device_t parent, device_t self, void *aux)
++{
++	struct bcmuart_softc * const sc = device_private(self);
++	struct mainbus_attach_args * const maa = aux;
++	struct tty *tp;
++	uint32_t ctl;
++	int maj;
++
++	sc->sc_dev = self;
++	sc->sc_va = MIPS_PHYS_TO_KSEG1(maa->ma_addr);
++	mutex_init(&sc->sc_lock, MUTEX_DEFAULT, IPL_VM);
++
++	ctl = RD(sc->sc_va, UART_CTL);
++	aprint_normal(": BCM63xx UART, ctl 0x%08x baud word %u\n",
++	    ctl, RD(sc->sc_va, UART_BAUD));
++
++	/* no interrupts until opened */
++	WR(sc->sc_va, UART_IR, 0);
++
++	tp = tty_alloc();
++	tp->t_oproc = bcmuart_start;
++	tp->t_param = bcmuart_param;
++	tp->t_dev = makedev(cdevsw_lookup_major(&bcmuart_cdevsw),
++	    device_unit(self));
++	sc->sc_tty = tp;
++	tty_attach(tp);
++
++	if (bcmuart_is_console && maa->ma_addr == BCM63381_UART0_BASE) {
++		maj = cdevsw_lookup_major(&bcmuart_cdevsw);
++		cn_tab->cn_dev = makedev(maj, device_unit(self));
++		aprint_normal_dev(self, "console\n");
++	}
++
++	sc->sc_si = softint_establish(SOFTINT_SERIAL, bcmuart_softintr, sc);
++	sc->sc_ih = evbmips_intr_establish(maa->ma_irq, bcmuart_intr, sc);
++	if (sc->sc_ih == NULL)
++		aprint_error_dev(self, "unable to establish interrupt\n");
++}
++
++/*
++ * Interrupt handling.
++ */
++static void
++bcmuart_fill_tx(struct bcmuart_softc *sc)
++{
++	u_int room;
++
++	room = BCM63381_UART_FIFO_SIZE -
++	    UART_MCTL_TXFIFOFILL(RD(sc->sc_va, UART_MCTL));
++	while (room-- > 0 && sc->sc_tbc > 0) {
++		WR(sc->sc_va, UART_FIFO, *sc->sc_tba++);
++		sc->sc_tbc--;
++	}
++}
++
++static int
++bcmuart_intr(void *arg)
++{
++	struct bcmuart_softc * const sc = arg;
++	uint32_t ir, mctl, d;
++	u_int put;
++	bool kick = false;
++
++	mutex_spin_enter(&sc->sc_lock);
++
++	ir = RD(sc->sc_va, UART_IR);
++
++	/* drain the receive FIFO */
++	put = sc->sc_rput;
++	while (UART_MCTL_RXFIFOFILL(mctl = RD(sc->sc_va, UART_MCTL)) > 0) {
++		d = RD(sc->sc_va, UART_FIFO);
++		if (((put + 1) & (BCMUART_RBUF_SIZE - 1)) == sc->sc_rget) {
++			sc->sc_rovfl++;
++			continue;
++		}
++		sc->sc_rbuf[put] = UART_FIFO_DATA(d);
++		put = (put + 1) & (BCMUART_RBUF_SIZE - 1);
++		kick = true;
++	}
++	sc->sc_rput = put;
++
++	/* transmit */
++	if (sc->sc_tx_busy &&
++	    (ir & UART_IR_STAT(UART_INT_TXFIFOEMT)) != 0) {
++		if (sc->sc_tbc > 0) {
++			bcmuart_fill_tx(sc);
++		} else {
++			/* block done: stop TX interrupts */
++			WR(sc->sc_va, UART_IR, UART_IR_MASK(UART_INT_RXFIFONE));
++			sc->sc_tx_busy = false;
++			sc->sc_tx_done = true;
++			kick = true;
++		}
++	}
++
++	mutex_spin_exit(&sc->sc_lock);
++
++	if (kick)
++		softint_schedule(sc->sc_si);
++	return 1;
++}
++
++static void
++bcmuart_softintr(void *arg)
++{
++	struct bcmuart_softc * const sc = arg;
++	struct tty * const tp = sc->sc_tty;
++	u_int get;
++	int c;
++
++	get = sc->sc_rget;
++	while (get != sc->sc_rput) {
++		c = sc->sc_rbuf[get];
++		get = (get + 1) & (BCMUART_RBUF_SIZE - 1);
++		sc->sc_rget = get;
++		if (tp->t_state & TS_ISOPEN)
++			(*tp->t_linesw->l_rint)(c, tp);
++	}
++
++	mutex_spin_enter(&sc->sc_lock);
++	if (sc->sc_tx_done) {
++		u_int len = sc->sc_tlen;
++
++		sc->sc_tx_done = false;
++		mutex_spin_exit(&sc->sc_lock);
++
++		ttylock(tp);
++		tp->t_state &= ~TS_BUSY;
++		if (tp->t_state & TS_FLUSH)
++			tp->t_state &= ~TS_FLUSH;
++		else
++			ndflush(&tp->t_outq, len);
++		ttyunlock(tp);
++		(*tp->t_linesw->l_start)(tp);
++		return;
++	}
++	mutex_spin_exit(&sc->sc_lock);
++}
++
++/*
++ * tty glue.
++ */
++static void
++bcmuart_start(struct tty *tp)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(tp->t_dev));
++	int s;
++
++	s = spltty();
++	if (tp->t_state & (TS_BUSY | TS_TIMEOUT | TS_TTSTOP))
++		goto out;
++	if (!ttypull(tp))
++		goto out;
++
++	tp->t_state |= TS_BUSY;
++
++	mutex_spin_enter(&sc->sc_lock);
++	sc->sc_tba = tp->t_outq.c_cf;
++	sc->sc_tbc = sc->sc_tlen = ndqb(&tp->t_outq, 0);
++#ifdef BCMUART_POLLED_TX
++	/* bring-up: send the block by polling, finish in the softint */
++	while (sc->sc_tbc > 0)
++		bcmuart_fill_tx(sc);
++	sc->sc_tx_done = true;
++	mutex_spin_exit(&sc->sc_lock);
++	softint_schedule(sc->sc_si);
++#else
++	sc->sc_tx_busy = true;
++	bcmuart_fill_tx(sc);
++	WR(sc->sc_va, UART_IR, UART_IR_MASK(UART_INT_RXFIFONE |
++	    UART_INT_TXFIFOEMT));
++	mutex_spin_exit(&sc->sc_lock);
++#endif
++out:
++	splx(s);
++}
++
++static int
++bcmuart_param(struct tty *tp, struct termios *t)
++{
++
++	/* Fixed 115200 8N1 as programmed by the boot loader. */
++	tp->t_ispeed = tp->t_ospeed = BCM63381_UART_BAUD;
++	tp->t_cflag = t->c_cflag;
++	return 0;
++}
++
++int
++bcmuartopen(dev_t dev, int flag, int mode, struct lwp *l)
++{
++	struct bcmuart_softc *sc;
++	struct tty *tp;
++	int error, s;
++
++	sc = device_lookup_private(&bcmuart_cd, minor(dev));
++	if (sc == NULL)
++		return ENXIO;
++	tp = sc->sc_tty;
++
++	if (kauth_authorize_device_tty(l->l_cred, KAUTH_DEVICE_TTY_OPEN, tp))
++		return EBUSY;
++
++	s = spltty();
++	if ((tp->t_state & TS_ISOPEN) == 0 && tp->t_wopen == 0) {
++		struct termios t;
++
++		tp->t_dev = dev;
++		t.c_ispeed = t.c_ospeed = BCM63381_UART_BAUD;
++		t.c_cflag = TTYDEF_CFLAG;
++		tp->t_iflag = TTYDEF_IFLAG;
++		tp->t_oflag = TTYDEF_OFLAG;
++		tp->t_lflag = TTYDEF_LFLAG;
++		ttychars(tp);
++		(void)bcmuart_param(tp, &t);
++		ttsetwater(tp);
++		tp->t_state |= TS_CARR_ON;
++
++		mutex_spin_enter(&sc->sc_lock);
++		sc->sc_rget = sc->sc_rput = 0;
++		WR(sc->sc_va, UART_IR, UART_IR_MASK(UART_INT_RXFIFONE));
++		mutex_spin_exit(&sc->sc_lock);
++	}
++	splx(s);
++
++	error = ttyopen(tp, 0, (flag & O_NONBLOCK) != 0);
++	if (error == 0)
++		error = (*tp->t_linesw->l_open)(dev, tp);
++	return error;
++}
++
++int
++bcmuartclose(dev_t dev, int flag, int mode, struct lwp *l)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(dev));
++	struct tty * const tp = sc->sc_tty;
++
++	(*tp->t_linesw->l_close)(tp, flag);
++	ttyclose(tp);
++
++	/* The console keeps its RX interrupt so that DDB break works. */
++	if (!bcmuart_is_console || device_unit(sc->sc_dev) != 0) {
++		mutex_spin_enter(&sc->sc_lock);
++		WR(sc->sc_va, UART_IR, 0);
++		mutex_spin_exit(&sc->sc_lock);
++	}
++	return 0;
++}
++
++int
++bcmuartread(dev_t dev, struct uio *uio, int flag)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(dev));
++	struct tty * const tp = sc->sc_tty;
++
++	return (*tp->t_linesw->l_read)(tp, uio, flag);
++}
++
++int
++bcmuartwrite(dev_t dev, struct uio *uio, int flag)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(dev));
++	struct tty * const tp = sc->sc_tty;
++
++	return (*tp->t_linesw->l_write)(tp, uio, flag);
++}
++
++int
++bcmuartpoll(dev_t dev, int events, struct lwp *l)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(dev));
++	struct tty * const tp = sc->sc_tty;
++
++	return (*tp->t_linesw->l_poll)(tp, events, l);
++}
++
++int
++bcmuartioctl(dev_t dev, u_long cmd, void *data, int flag, struct lwp *l)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(dev));
++	struct tty * const tp = sc->sc_tty;
++	int error;
++
++	error = (*tp->t_linesw->l_ioctl)(tp, cmd, data, flag, l);
++	if (error != EPASSTHROUGH)
++		return error;
++	error = ttioctl(tp, cmd, data, flag, l);
++	if (error != EPASSTHROUGH)
++		return error;
++
++	switch (cmd) {
++	case TIOCSBRK:
++	case TIOCCBRK:
++	case TIOCSDTR:
++	case TIOCCDTR:
++		return 0;
++	default:
++		return EPASSTHROUGH;
++	}
++}
++
++void
++bcmuartstop(struct tty *tp, int flag)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(tp->t_dev));
++
++	mutex_spin_enter(&sc->sc_lock);
++	if (sc->sc_tx_busy) {
++		/* drop the rest of the block; the FIFO drains on its own */
++		sc->sc_tbc = 0;
++		if ((tp->t_state & TS_TTSTOP) == 0)
++			tp->t_state |= TS_FLUSH;
++	}
++	mutex_spin_exit(&sc->sc_lock);
++}
++
++struct tty *
++bcmuarttty(dev_t dev)
++{
++	struct bcmuart_softc * const sc =
++	    device_lookup_private(&bcmuart_cd, minor(dev));
++
++	return sc->sc_tty;
++}
+diff --git a/sys/arch/evbmips/bcm63381/if_bnw.c b/sys/arch/evbmips/bcm63381/if_bnw.c
+new file mode 100644
+index 000000000..24fe69602
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/if_bnw.c
+@@ -0,0 +1,1938 @@
++/*	$NetBSD$	*/
++
++/*
++ * bnw: Broadcom BCM43217 (and relatives) 802.11 N-PHY wireless, on an AI
++ * (BCMA) backplane behind a PCIe host interface.
++ *
++ * Stage 1: map BAR0, check PMU/clocks, take the 802.11 core out of
++ * reset through its AI wrapper and read the PHY and radio identification.
++ * Stage 2 (after root is mounted): load the b43 microcode
++ * (/libdata/firmware/bnw/ucode30_mimo.fw, cut from Broadcom's wl driver
++ * with b43-fwcutter) into the core and start it.
++ * Stage 3: hand the chip to the b43 PHY code (sys/external/gpl2/b43):
++ * SPROM image, initial values, PHY and radio init, channel.
++ * Stage 4: DMA rings, interrupt and a net80211 interface (station and
++ * monitor mode).
++ *
++ * BAR0 (32 KiB): 0x0000 window 1 (backplane address in config 0x80),
++ * 0x1000 window 2 (config 0x84).
++ * A core in reset answers with an (imprecise) bus error: never touch the
++ * 802.11 core before bnw_core_reset().
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/bus.h>
++#include <sys/callout.h>
++#include <sys/device.h>
++#include <sys/endian.h>
++#include <sys/intr.h>
++#include <sys/kernel.h>
++#include <sys/mbuf.h>
++#include <sys/socket.h>
++#include <sys/sockio.h>
++#include <sys/systm.h>
++
++#include <net/if.h>
++#include <net/if_dl.h>
++#include <net/if_ether.h>
++#include <net/if_media.h>
++#include <net/bpf.h>
++
++#include <net80211/ieee80211_var.h>
++#include <net80211/ieee80211_amrr.h>
++
++#include <mips/cache.h>
++#include <mips/cpuregs.h>
++
++#include <dev/pci/pcireg.h>
++#include <dev/pci/pcivar.h>
++#include <dev/pci/pcidevs.h>
++
++#include <dev/firmload.h>
++
++#include <external/gpl2/b43/bnw_phy.h>
++
++#define	BNW_PCI_BAR0_WIN	0x80
++#define	BNW_PCI_BAR0_WIN2	0xac	/* not 0x84: that is the BAR1 window */
++#define	BNW_PCI_IRQMASK		0x94
++#define	BNW_WIN1		0x0000
++#define	BNW_WIN2		0x1000
++#define	BNW_CC			BNW_WIN1	/* while window 1 is on it */
++
++#define	BNW_ADDR_CC		0x18000000
++#define	BNW_ADDR_D11		0x18001000
++#define	BNW_ADDR_D11_WRAP	0x18101000
++
++/* ChipCommon */
++#define	CC_CHIPID		0x000
++#define	CC_CLKCTLST		0x1e0
++#define	 CC_CLKCTLST_ALPAVAIL	0x00010000
++#define	 CC_CLKCTLST_HTAVAIL	0x00020000
++#define	CC_PMUCTL		0x600
++#define	CC_PMUCAP		0x604
++#define	CC_PMUST		0x608
++#define	CC_PMU_RES_STATE	0x60c
++#define	CC_PMU_MINRES		0x618
++#define	CC_PMU_MAXRES		0x61c
++
++/* AI wrapper */
++#define	AI_IOCTL		0x408
++#define	 AI_IOCTL_CLK		0x0001
++#define	 AI_IOCTL_FGC		0x0002
++#define	 AI_IOCTL_PHY_CLKEN	0x0004
++#define	 AI_IOCTL_PHY_RESET	0x0008
++#define	 AI_IOCTL_PHY_BW_20MHZ	0x0040	/* 20 MHz channel, 80 MHz PHY clock */
++#define	 AI_IOCTL_GMODE		0x2000
++#define	AI_IOST			0x500
++#define	AI_RESETCTL		0x800
++#define	 AI_RESETCTL_RESET	0x0001
++
++/* 802.11 core */
++#define	D11_MACCTL		0x120
++#define	 D11_MACCTL_PSM_RUN	0x00000002
++#define	 D11_MACCTL_PSM_JMP0	0x00000004
++#define	 D11_MACCTL_IHR_EN	0x00000400
++#define	 D11_MACCTL_GMODE	0x80000000
++#define	D11_IRQ_REASON		0x128
++#define	 D11_IRQ_MAC_SUSPENDED	0x00000001
++#define	D11_IRQ_MASK		0x12c
++#define	D11_SHM_CTL		0x160
++#define	D11_SHM_DATA		0x164
++#define	D11_SHM_DATA_UNAL	0x166
++#define	D11_CLKCTLST		0x1e0
++#define	 D11_CLKCTLST_FORCEHT	0x00000002
++#define	 D11_CLKCTLST_PLLREQ	0x00000300	/* 802.11 + PHY PLL */
++#define	 D11_CLKCTLST_HTAVAIL	0x00020000
++#define	 D11_CLKCTLST_PLLST	0x03000000
++
++/* shared memory routing */
++#define	SHM_UCODE		0x0000
++#define	SHM_SHARED		0x0001
++#define	SHM_SCRATCH		0x0002
++#define	SHM_AUTOINC_W		0x0100
++#define	SHM_SH_UCODEREV		0x0000
++#define	SHM_SH_UCODEPATCH	0x0002
++#define	SHM_SH_UCODEDATE	0x0004
++#define	SHM_SH_UCODETIME	0x0006
++
++#define	BNW_FW_UCODE		"ucode30_mimo.fw"
++#define	BNW_FW_INITVALS		"n16initvals30.fw"
++#define	BNW_FW_BSINITVALS	"n16bsinitvals30.fw"
++#define	BNW_FW_SPROM		"sprom.bin"
++#define	 D11_MACCTL_SHM_EN	0x00000100
++#define	 D11_MACCTL_INFRA	0x00020000
++#define	D11_RADIO_CTL		0x3d8
++#define	D11_RADIO_DATA		0x3da
++#define	D11_PHY_VER		0x3e0
++
++#define	BNW_NSLOTS		64
++#define	BNW_NGROUPKEYS		4	/* chip key slots 0-3: default keys */
++#define	BNW_NKEYS		(BNW_NGROUPKEYS + 50)
++#define	BNW_ALGO_AES		3	/* b43 B43_SEC_ALGO_AES */
++
++/* copy of a chip key slot; the chip forgets them at every bnw_init() */
++struct bnw_hwkey {
++	bool		hk_used;	/* slot allocated */
++	uint8_t		hk_algo;	/* 0: nothing in the chip */
++	uint8_t		hk_key[16];
++	uint8_t		hk_mac[IEEE80211_ADDR_LEN];
++};
++
++struct bnw_node {
++	struct ieee80211_node	bn_ni;		/* must be first */
++	struct ieee80211_amrr_node bn_amn;
++};
++
++struct bnw_softc {
++	device_t		sc_dev;
++	pci_chipset_tag_t	sc_pc;
++	pcitag_t		sc_tag;
++	bus_space_tag_t		sc_bst;
++	bus_space_handle_t	sc_bsh;
++	bus_size_t		sc_size;
++	int			sc_x16;		/* address fix for 16-bit */
++	bool			sc_swap16;
++	bool			sc_core_up;
++	uint16_t		sc_fwrev, sc_fwpatch;
++	uint32_t		sc_chipid;
++	uint32_t		sc_win2;	/* backplane address of window 2 */
++	uint8_t			sc_d11rev;
++	struct bnw_phy		*sc_phy;
++	bus_dma_tag_t		sc_dmat;
++
++	struct ethercom		sc_ec;
++#define	sc_if			sc_ec.ec_if
++	struct ieee80211com	sc_ic;
++	int			(*sc_newstate)(struct ieee80211com *,
++				    enum ieee80211_state, int);
++	pci_intr_handle_t	sc_pih;
++	bool			sc_intr_ok;
++	void			*sc_ih;
++	void			*sc_sih;
++	struct callout		sc_scan_ch;
++	struct callout		sc_tick_ch;
++	bool			sc_running;
++	u_int			sc_nstray;
++	int			sc_curchan;
++	bus_dma_segment_t	sc_rxseg, sc_txseg, sc_mcseg;
++	uint8_t			*sc_rxkva, *sc_txkva, *sc_mckva;
++	/* multicast FIFO: frames the chip sends after a DTIM beacon */
++	int			sc_mcidx, sc_mcused;
++	bool			sc_mcbusy[BNW_NSLOTS];
++	u_int			sc_nmcast, sc_mcdrop;
++	int			sc_rxidx;
++	int			sc_txidx, sc_txused, sc_tx_timer;
++	bool			sc_txbusy[BNW_NSLOTS], sc_txnoack[BNW_NSLOTS];
++	struct ieee80211_node	*sc_txni[BNW_NSLOTS];
++	bool			sc_txrc[BNW_NSLOTS];	/* counts for AMRR */
++	struct ieee80211_amrr	sc_amrr;
++	struct bnw_hwkey	sc_hwkey[BNW_NKEYS];
++	u_int			sc_nrxnodec;
++	u_int			sc_txmax, sc_txfull;	/* debug */
++	u_int			sc_amrrtick;
++	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
++	int			sc_dbgtick;
++	struct mbuf		*sc_beacon;	/* access point mode */
++	struct ieee80211_beacon_offsets sc_bo;
++	bool			sc_beacon_dirty;
++	void			(*sc_set_tim)(struct ieee80211_node *, int);
++};
++
++static int	bnw_match(device_t, cfdata_t, void *);
++static void	bnw_attach(device_t, device_t, void *);
++
++CFATTACH_DECL_NEW(bnw, sizeof(struct bnw_softc),
++    bnw_match, bnw_attach, NULL, NULL);
++
++static inline uint32_t
++bnw_rd4(struct bnw_softc *sc, bus_size_t o)
++{
++	return bus_space_read_4(sc->sc_bst, sc->sc_bsh, o);
++}
++
++static inline void
++bnw_wr4(struct bnw_softc *sc, bus_size_t o, uint32_t v)
++{
++	bus_space_write_4(sc->sc_bst, sc->sc_bsh, o, v);
++}
++
++static inline uint16_t
++bnw_rd2(struct bnw_softc *sc, bus_size_t o)
++{
++	uint16_t v = bus_space_read_2(sc->sc_bst, sc->sc_bsh, o ^ sc->sc_x16);
++
++	return sc->sc_swap16 ? bswap16(v) : v;
++}
++
++static inline void
++bnw_wr2(struct bnw_softc *sc, bus_size_t o, uint16_t v)
++{
++	bus_space_write_2(sc->sc_bst, sc->sc_bsh, o ^ sc->sc_x16,
++	    sc->sc_swap16 ? bswap16(v) : v);
++}
++
++/* 802.11 core registers and backplane access for the PHY code */
++uint16_t
++bnw_reg_read2(void *v, uint16_t o)
++{
++	return bnw_rd2(v, BNW_WIN1 + o);
++}
++
++void
++bnw_reg_write2(void *v, uint16_t o, uint16_t val)
++{
++	bnw_wr2(v, BNW_WIN1 + o, val);
++}
++
++uint32_t
++bnw_reg_read4(void *v, uint16_t o)
++{
++	return bnw_rd4(v, BNW_WIN1 + o);
++}
++
++void
++bnw_reg_write4(void *v, uint16_t o, uint32_t val)
++{
++	bnw_wr4(v, BNW_WIN1 + o, val);
++}
++
++static bus_size_t
++bnw_win2(struct bnw_softc *sc, uint32_t addr)
++{
++	const uint32_t base = addr & ~0xfffU;
++
++	if (sc->sc_win2 != base) {
++		pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN2, base);
++		sc->sc_win2 = base;
++	}
++	return BNW_WIN2 + (addr & 0xfff);
++}
++
++uint32_t
++bnw_bp_read4(void *v, uint32_t addr)
++{
++	struct bnw_softc *sc = v;
++
++	return bnw_rd4(sc, bnw_win2(sc, addr));
++}
++
++void
++bnw_bp_write4(void *v, uint32_t addr, uint32_t val)
++{
++	struct bnw_softc *sc = v;
++
++	bnw_wr4(sc, bnw_win2(sc, addr), val);
++}
++
++/*
++ * The host bridge returns 32-bit values as they are; find out where the
++ * 16-bit halves of a register are, using the chip id (low half of
++ * ChipCommon register 0).
++ */
++static bool
++bnw_probe_16bit(struct bnw_softc *sc)
++{
++	const uint16_t want = bnw_rd4(sc, BNW_CC + CC_CHIPID) & 0xffff;
++
++	for (int x = 0; x <= 2; x += 2) {
++		for (int s = 0; s <= 1; s++) {
++			sc->sc_x16 = x;
++			sc->sc_swap16 = s;
++			if (bnw_rd2(sc, BNW_CC + CC_CHIPID) == want) {
++				aprint_normal_dev(sc->sc_dev, "16-bit access:"
++				    " address ^ %d%s\n", x, s ? ", swapped" : "");
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++/* As Linux bcma_core_enable() + b43_bcma_phy_reset(). */
++static void
++bnw_core_reset(struct bnw_softc *sc)
++{
++	const bus_size_t w = BNW_WIN2;
++	uint32_t flags = AI_IOCTL_PHY_CLKEN | AI_IOCTL_PHY_RESET |
++	    AI_IOCTL_PHY_BW_20MHZ | AI_IOCTL_GMODE;
++
++	/* into reset */
++	if ((bnw_rd4(sc, w + AI_RESETCTL) & AI_RESETCTL_RESET) == 0) {
++		bnw_wr4(sc, w + AI_IOCTL, flags);
++		(void)bnw_rd4(sc, w + AI_IOCTL);
++		delay(10);
++		bnw_wr4(sc, w + AI_RESETCTL, AI_RESETCTL_RESET);
++		delay(1000);
++	}
++	/* and out, with the clock forced on meanwhile */
++	bnw_wr4(sc, w + AI_IOCTL, AI_IOCTL_CLK | AI_IOCTL_FGC | flags);
++	(void)bnw_rd4(sc, w + AI_IOCTL);
++	bnw_wr4(sc, w + AI_RESETCTL, 0);
++	(void)bnw_rd4(sc, w + AI_RESETCTL);
++	delay(1000);
++	bnw_wr4(sc, w + AI_IOCTL, AI_IOCTL_CLK | flags);
++	(void)bnw_rd4(sc, w + AI_IOCTL);
++	delay(2000);
++
++	/* PHY reset: force clock, release PHY reset, unforce */
++	flags = bnw_rd4(sc, w + AI_IOCTL);
++	bnw_wr4(sc, w + AI_IOCTL, flags | AI_IOCTL_FGC);
++	delay(1);
++	flags &= ~AI_IOCTL_PHY_RESET;
++	bnw_wr4(sc, w + AI_IOCTL, flags | AI_IOCTL_FGC);
++	delay(1);
++	bnw_wr4(sc, w + AI_IOCTL, flags);
++	(void)bnw_rd4(sc, w + AI_IOCTL);
++	delay(2000);
++}
++
++static void
++bnw_shm_ctl(struct bnw_softc *sc, uint16_t routing, uint16_t off)
++{
++	bnw_wr4(sc, D11_SHM_CTL, ((uint32_t)routing << 16) | off);
++}
++
++static uint16_t
++bnw_shm_read2(struct bnw_softc *sc, uint16_t routing, uint16_t off)
++{
++	if (routing == SHM_SHARED) {
++		if (off & 3) {
++			bnw_shm_ctl(sc, routing, off >> 2);
++			return bnw_rd2(sc, D11_SHM_DATA_UNAL);
++		}
++		off >>= 2;
++	}
++	bnw_shm_ctl(sc, routing, off);
++	return bnw_rd2(sc, D11_SHM_DATA);
++}
++
++static void
++bnw_shm_write2(struct bnw_softc *sc, uint16_t routing, uint16_t off,
++    uint16_t v)
++{
++	if (routing == SHM_SHARED) {
++		if (off & 3) {
++			bnw_shm_ctl(sc, routing, off >> 2);
++			bnw_wr2(sc, D11_SHM_DATA_UNAL, v);
++			return;
++		}
++		off >>= 2;
++	}
++	bnw_shm_ctl(sc, routing, off);
++	bnw_wr2(sc, D11_SHM_DATA, v);
++}
++
++/* A b43 firmware file: 8 byte header, then big-endian words. */
++struct bnw_fw_hdr {
++	uint8_t		type;		/* 'u' ucode, 'p' pcm, 'i' initvals */
++	uint8_t		ver;		/* 1 */
++	uint8_t		pad[2];
++	uint32_t	size;		/* big-endian; bytes for 'u' */
++} __packed;
++
++static int
++bnw_fw_load(struct bnw_softc *sc, const char *name, char type,
++    uint8_t **bufp, size_t *lenp)
++{
++	firmware_handle_t fh;
++	struct bnw_fw_hdr *h;
++	uint8_t *buf;
++	size_t len;
++	int error;
++
++	if ((error = firmware_open("bnw", name, &fh)) != 0) {
++		aprint_error_dev(sc->sc_dev, "can't open firmware %s (%d)\n",
++		    name, error);
++		return error;
++	}
++	len = firmware_get_size(fh);
++	if (len <= sizeof(*h) || len > 1024 * 1024) {
++		firmware_close(fh);
++		return EINVAL;
++	}
++	buf = firmware_malloc(len);
++	error = firmware_read(fh, 0, buf, len);
++	firmware_close(fh);
++	h = (struct bnw_fw_hdr *)buf;
++	if (error == 0 && (h->type != type || h->ver != 1 ||
++	    (type == 'u' && (be32toh(h->size) != len - sizeof(*h) ||
++	    (len & 3) != 0)))) {
++		aprint_error_dev(sc->sc_dev, "firmware %s: bad header\n", name);
++		error = EINVAL;
++	}
++	if (error != 0) {
++		firmware_free(buf, len);
++		return error;
++	}
++	*bufp = buf;
++	*lenp = len;
++	return 0;
++}
++
++/* As Linux b43_upload_microcode(). */
++static int
++bnw_ucode_start(struct bnw_softc *sc)
++{
++	uint8_t *fw;
++	size_t fwlen, n;
++	uint32_t macctl, irq = 0;
++	uint16_t date, time;
++	int error, i;
++
++	if ((error = bnw_fw_load(sc, BNW_FW_UCODE, 'u', &fw, &fwlen)) != 0)
++		return error;
++
++	/* fast clock, PLLs for MAC and PHY */
++	bnw_wr4(sc, D11_CLKCTLST, bnw_rd4(sc, D11_CLKCTLST) |
++	    D11_CLKCTLST_FORCEHT | D11_CLKCTLST_PLLREQ);
++	for (i = 0; i < 1500; i++) {
++		if ((bnw_rd4(sc, D11_CLKCTLST) & (D11_CLKCTLST_HTAVAIL |
++		    D11_CLKCTLST_PLLST)) == (D11_CLKCTLST_HTAVAIL |
++		    D11_CLKCTLST_PLLST))
++			break;
++		delay(10);
++	}
++	aprint_normal_dev(sc->sc_dev, "d11 clkctlst 0x%08x\n",
++	    bnw_rd4(sc, D11_CLKCTLST));
++
++	bnw_wr4(sc, D11_IRQ_MASK, 0);
++	macctl = bnw_rd4(sc, D11_MACCTL);
++	macctl &= ~D11_MACCTL_PSM_RUN;
++	macctl |= D11_MACCTL_GMODE | D11_MACCTL_IHR_EN | D11_MACCTL_SHM_EN |
++	    D11_MACCTL_INFRA | D11_MACCTL_PSM_JMP0;
++	bnw_wr4(sc, D11_MACCTL, macctl);
++
++	for (i = 0; i < 64; i++)
++		bnw_shm_write2(sc, SHM_SCRATCH, i, 0);
++	for (i = 0; i < 4096; i += 2)
++		bnw_shm_write2(sc, SHM_SHARED, i, 0);
++
++	bnw_shm_ctl(sc, SHM_UCODE | SHM_AUTOINC_W, 0);
++	for (n = sizeof(struct bnw_fw_hdr); n < fwlen; n += 4) {
++		bnw_wr4(sc, D11_SHM_DATA, be32dec(fw + n));
++		delay(10);
++	}
++	firmware_free(fw, fwlen);
++
++	bnw_wr4(sc, D11_IRQ_REASON, 0xffffffff);
++	macctl = bnw_rd4(sc, D11_MACCTL);
++	bnw_wr4(sc, D11_MACCTL,
++	    (macctl & ~D11_MACCTL_PSM_JMP0) | D11_MACCTL_PSM_RUN);
++
++	for (i = 0; i < 100; i++) {
++		irq = bnw_rd4(sc, D11_IRQ_REASON);
++		if (irq == D11_IRQ_MAC_SUSPENDED)
++			break;
++		delay(10000);
++	}
++	if (irq != D11_IRQ_MAC_SUSPENDED) {
++		aprint_error_dev(sc->sc_dev, "microcode does not respond "
++		    "(irq reason 0x%08x, macctl 0x%08x)\n", irq,
++		    bnw_rd4(sc, D11_MACCTL));
++		macctl = bnw_rd4(sc, D11_MACCTL);
++		bnw_wr4(sc, D11_MACCTL,
++		    (macctl & ~D11_MACCTL_PSM_RUN) | D11_MACCTL_PSM_JMP0);
++		return ENXIO;
++	}
++	(void)bnw_rd4(sc, D11_IRQ_REASON);
++
++	sc->sc_fwrev = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODEREV);
++	sc->sc_fwpatch = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODEPATCH);
++	date = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODEDATE);
++	time = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODETIME);
++	aprint_normal_dev(sc->sc_dev, "microcode %u.%u (20%02u-%02u-%02u "
++	    "%02u:%02u:%02u) running after %d ms\n", sc->sc_fwrev,
++	    sc->sc_fwpatch, (date >> 12) & 0xf, (date >> 8) & 0xf,
++	    date & 0xff, (time >> 11) & 0x1f, (time >> 5) & 0x3f,
++	    time & 0x1f, i * 10);
++	return 0;
++}
++
++/* a file without b43 header (the SPROM image) */
++static int
++bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
++    size_t *lenp)
++{
++	firmware_handle_t fh;
++	int error;
++
++	if ((error = firmware_open("bnw", name, &fh)) != 0) {
++		aprint_error_dev(sc->sc_dev, "can't open %s (%d)\n", name,
++		    error);
++		return error;
++	}
++	*lenp = firmware_get_size(fh);
++	if (*lenp == 0 || *lenp > 4096) {
++		firmware_close(fh);
++		return EINVAL;
++	}
++	*bufp = firmware_malloc(*lenp);
++	error = firmware_read(fh, 0, *bufp, *lenp);
++	firmware_close(fh);
++	if (error != 0)
++		firmware_free(*bufp, *lenp);
++	return error;
++}
++
++/*
++ * Network interface.
++ *
++ * Receive: one 64-bit DMA ring on FIFO 0.  Each buffer gets the receive
++ * header of firmware >= 598, then at offset 38 (plus 2 if the header
++ * says so) the PLCP header and the frame with its FCS.
++ * Transmit: one ring on FIFO 1; each buffer holds the 118 byte transmit
++ * header, as Linux b43_generate_txhdr() fills it, and the frame.
++ * Both use fixed uncached buffers and copy, which is slow but simple.
++ * PCI DMA addresses are physical addresses; the high address word is
++ * 0x80000000 (client mode translation).
++ */
++#define	D11_DMA0_REASON		0x020
++#define	D11_IRQ_REASON		0x128
++#define	D11_IRQ_MASK		0x12c
++#define	 D11_IRQ_DMA		0x00008000
++#define	 D11_IRQ_TX_OK		0x20000000
++#define	 BNW_IRQ_MASK		(D11_IRQ_DMA | D11_IRQ_TX_OK | 0x00000040)
++#define	D11_XMITSTAT0		0x170
++#define	D11_XMITSTAT1		0x174
++
++#define	D11_DMA_RX		0x200		/* FIFO 0 */
++#define	D11_DMA_TX		0x240		/* FIFO 1 */
++#define	D11_DMA_MC		0x300		/* FIFO 4: after DTIM */
++#define	DMA64_TXCTL		0x00
++#define	DMA64_TXINDEX		0x04
++#define	DMA64_TXRINGLO		0x08
++#define	DMA64_TXRINGHI		0x0c
++#define	DMA64_TXSTATUS		0x10
++#define	DMA64_RXCTL		0x20
++#define	DMA64_RXINDEX		0x24
++#define	DMA64_RXRINGLO		0x28
++#define	DMA64_RXRINGHI		0x2c
++#define	DMA64_RXSTATUS		0x30
++#define	 DMA64_ENABLE		0x00000001
++#define	 DMA64_PARITYDIS	0x00000800
++#define	 DMA64_STATE		0xf0000000
++#define	DMA64_CTL0_TABLEEND	0x10000000
++#define	DMA64_CTL0_IRQ		0x20000000
++#define	DMA64_CTL0_FRAMEEND	0x40000000
++#define	DMA64_CTL0_FRAMESTART	0x80000000
++#define	DMA64_ADDRHI_CMT	0x80000000
++
++#define	BNW_RINGSIZE		8192
++#define	BNW_BUFSIZE		4096
++#define	BNW_DMASIZE		(BNW_RINGSIZE + BNW_NSLOTS * BNW_BUFSIZE)
++#define	BNW_RX_FRAMEOFF		38
++#define	BNW_RXH_MACSTAT		16
++#define	 BNW_RXH_FCSERR		0x1
++#define	 BNW_RXH_PADDING	0x4
++#define	 BNW_RXH_DEC		0x8	/* decryption attempted */
++#define	 BNW_RXH_DECERR		0x10
++#define	BNW_RXH_MACTIME		20
++#define	BNW_PLCP_LEN		6
++#define	BNW_TXH_LEN		118
++#define	BNW_TX_COOKIE		0x2000		/* (FIFO + 1) << 12 */
++#define	BNW_MC_COOKIE		0x5000
++
++#define	BNW_BUF(kva, i)		((kva) + BNW_RINGSIZE + (i) * BNW_BUFSIZE)
++
++static void	bnw_start(struct ifnet *);
++static void	bnw_stop(struct ifnet *, int);
++static void	bnw_beacon_upload(struct bnw_softc *);
++
++static int
++bnw_dma_alloc(struct bnw_softc *sc, bus_dma_segment_t *seg, uint8_t **kvap)
++{
++	void *kva;
++	int rseg, error;
++
++	if ((error = bus_dmamem_alloc(sc->sc_dmat, BNW_DMASIZE, BNW_RINGSIZE,
++	    0, seg, 1, &rseg, BUS_DMA_NOWAIT)) != 0)
++		return error;
++	if ((error = bus_dmamem_map(sc->sc_dmat, seg, 1, BNW_DMASIZE, &kva,
++	    BUS_DMA_NOWAIT | BUS_DMA_COHERENT)) != 0) {
++		bus_dmamem_free(sc->sc_dmat, seg, rseg);
++		return error;
++	}
++	mips_dcache_wbinv_range(MIPS_PHYS_TO_KSEG0(seg->ds_addr), BNW_DMASIZE);
++	memset(kva, 0, BNW_DMASIZE);
++	*kvap = kva;
++	return 0;
++}
++
++static void
++bnw_dma_stop(struct bnw_softc *sc)
++{
++	int i;
++
++	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXCTL, 0);
++	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXCTL, 0);
++	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXCTL, 0);
++	for (i = 0; i < 100; i++) {
++		if ((bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) &
++		    DMA64_STATE) == 0 &&
++		    (bnw_reg_read4(sc, D11_DMA_TX + DMA64_TXSTATUS) &
++		    DMA64_STATE) == 0 &&
++		    (bnw_reg_read4(sc, D11_DMA_MC + DMA64_TXSTATUS) &
++		    DMA64_STATE) == 0)
++			break;
++		delay(100);
++	}
++}
++
++static void
++bnw_dma_start(struct bnw_softc *sc)
++{
++	uint32_t *d;
++	int i;
++
++	bnw_dma_stop(sc);
++
++	d = (uint32_t *)sc->sc_rxkva;
++	for (i = 0; i < BNW_NSLOTS; i++) {
++		d[i * 4 + 0] = htole32(i == BNW_NSLOTS - 1 ?
++		    DMA64_CTL0_TABLEEND : 0);
++		d[i * 4 + 1] = htole32(BNW_BUFSIZE);
++		d[i * 4 + 2] = htole32(sc->sc_rxseg.ds_addr + BNW_RINGSIZE +
++		    i * BNW_BUFSIZE);
++		d[i * 4 + 3] = htole32(DMA64_ADDRHI_CMT);
++		memset(BNW_BUF(sc->sc_rxkva, i), 0, 32);
++	}
++	sc->sc_rxidx = 0;
++	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXCTL, (BNW_RX_FRAMEOFF << 1) |
++	    DMA64_ENABLE | DMA64_PARITYDIS);
++	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXRINGLO, sc->sc_rxseg.ds_addr);
++	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXRINGHI, DMA64_ADDRHI_CMT);
++	/*
++	 * The index register names the first descriptor the chip may not
++	 * use.  Keep it one behind sc_rxidx, so that a full ring (chip
++	 * stopped at index - 1) is never taken for an empty one.
++	 */
++	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX, (BNW_NSLOTS - 1) * 16);
++
++	memset(sc->sc_txkva, 0, BNW_RINGSIZE);
++	sc->sc_txidx = sc->sc_txused = 0;
++	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXCTL, DMA64_ENABLE |
++	    DMA64_PARITYDIS);
++	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXRINGLO, sc->sc_txseg.ds_addr);
++	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXRINGHI, DMA64_ADDRHI_CMT);
++
++	memset(sc->sc_mckva, 0, BNW_RINGSIZE);
++	sc->sc_mcidx = sc->sc_mcused = 0;
++	memset(sc->sc_mcbusy, 0, sizeof(sc->sc_mcbusy));
++	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXCTL, DMA64_ENABLE |
++	    DMA64_PARITYDIS);
++	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXRINGLO, sc->sc_mcseg.ds_addr);
++	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXRINGHI, DMA64_ADDRHI_CMT);
++}
++
++static void
++bnw_set_chan(struct bnw_softc *sc, struct ieee80211_channel *c)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	int chan;
++
++	if (c == NULL || c == IEEE80211_CHAN_ANYC)
++		return;
++	chan = ieee80211_chan2ieee(ic, c);
++	if (chan < 1 || chan > 14 || chan == sc->sc_curchan)
++		return;
++	if (bnw_phy_set_channel(sc->sc_phy, chan) != 0)
++		aprint_error_dev(sc->sc_dev, "can't set channel %d\n", chan);
++	else
++		sc->sc_curchan = chan;
++}
++
++static void
++bnw_rxeof(struct bnw_softc *sc)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	struct ifnet *ifp = &sc->sc_if;
++	struct ieee80211_node *ni;
++	struct mbuf *m;
++	uint32_t macst;
++	uint8_t *b, fc0;
++	int cur, len, flen, pad, i, rssi;
++
++	cur = (bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) & 0x1fff) / 16;
++	if (cur >= BNW_NSLOTS)
++		return;
++	while (sc->sc_rxidx != cur) {
++		b = BNW_BUF(sc->sc_rxkva, sc->sc_rxidx);
++		len = le16dec(b);
++		for (i = 0; len == 0 && i < 5; i++) {
++			delay(2);
++			len = le16dec(b);
++		}
++		macst = le32dec(b + BNW_RXH_MACSTAT);
++		pad = (macst & BNW_RXH_PADDING) ? 2 : 0;
++		flen = len - pad - BNW_PLCP_LEN;
++		if (len == 0 || (macst & (BNW_RXH_FCSERR | BNW_RXH_DECERR)) ||
++		    flen < (int)sizeof(struct ieee80211_frame_min) +
++		    IEEE80211_CRC_LEN || flen > MCLBYTES ||
++		    len > BNW_BUFSIZE - BNW_RX_FRAMEOFF) {
++			if_statinc(ifp, if_ierrors);
++			goto next;
++		}
++		/*
++		 * With "keep control frames" the chip also hands up every
++		 * ACK, RTS and CTS; only PS-Poll is of use to net80211.
++		 */
++		fc0 = b[BNW_RX_FRAMEOFF + pad + BNW_PLCP_LEN];
++		if ((fc0 & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_CTL &&
++		    (fc0 & IEEE80211_FC0_SUBTYPE_MASK) !=
++		    IEEE80211_FC0_SUBTYPE_PS_POLL &&
++		    ic->ic_opmode != IEEE80211_M_MONITOR)
++			goto next;
++		MGETHDR(m, M_DONTWAIT, MT_DATA);
++		if (m != NULL && flen > MHLEN) {
++			MCLGET(m, M_DONTWAIT);
++			if ((m->m_flags & M_EXT) == 0) {
++				m_freem(m);
++				m = NULL;
++			}
++		}
++		if (m == NULL) {
++			if_statinc(ifp, if_ierrors);
++			goto next;
++		}
++		memcpy(mtod(m, void *), b + BNW_RX_FRAMEOFF + pad +
++		    BNW_PLCP_LEN, flen);
++		m->m_len = m->m_pkthdr.len = flen - IEEE80211_CRC_LEN;
++		m_set_rcvif(m, ifp);
++		/* N-PHY: received power of the two chains in dBm */
++		rssi = MAX((int8_t)b[6], (int8_t)b[7]) + 95;
++		rssi = MAX(0, MIN(rssi, 127));
++		sc->sc_nrx++;
++		ni = ieee80211_find_rxnode(ic,
++		    mtod(m, struct ieee80211_frame_min *));
++		/*
++		 * A protected frame from a station whose key is in the chip
++		 * arrives decrypted (IV and MIC still in place).  If the
++		 * chip did not try, net80211 cannot decrypt it either.
++		 */
++		if ((mtod(m, struct ieee80211_frame_min *)->i_fc[1] &
++		    IEEE80211_FC1_WEP) && !(macst & BNW_RXH_DEC) &&
++		    ni->ni_ucastkey.wk_cipher->ic_cipher ==
++		    IEEE80211_CIPHER_AES_CCM &&
++		    !(ni->ni_ucastkey.wk_flags & IEEE80211_KEY_SWCRYPT)) {
++			sc->sc_nrxnodec++;
++			if_statinc(ifp, if_ierrors);
++			ieee80211_free_node(ni);
++			m_freem(m);
++			goto next;
++		}
++		ieee80211_input(ic, m, ni, rssi, le16dec(b + BNW_RXH_MACTIME));
++		ieee80211_free_node(ni);
++next:
++		memset(b, 0, 32);
++		sc->sc_rxidx = (sc->sc_rxidx + 1) % BNW_NSLOTS;
++	}
++	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX,
++	    ((sc->sc_rxidx + BNW_NSLOTS - 1) % BNW_NSLOTS) * 16);
++}
++
++static void
++bnw_txeof(struct bnw_softc *sc)
++{
++	struct ifnet *ifp = &sc->sc_if;
++	uint32_t v0;
++	int slot, done = 0;
++
++	while ((v0 = bnw_reg_read4(sc, D11_XMITSTAT0)) & 1) {
++		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
++		if (v0 & 0x60)		/* intermediate, or for an A-MPDU */
++			continue;
++		slot = (v0 >> 16) & 0xfff;
++		if (((v0 >> 16) & 0xf000) == BNW_MC_COOKIE) {
++			if (slot < BNW_NSLOTS && sc->sc_mcbusy[slot]) {
++				sc->sc_mcbusy[slot] = false;
++				sc->sc_mcused--;
++				if_statinc(ifp, if_opackets);
++			}
++			continue;
++		}
++		if (((v0 >> 16) & 0xf000) != BNW_TX_COOKIE ||
++		    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot])
++			continue;
++		sc->sc_txbusy[slot] = false;
++		if (sc->sc_txni[slot] != NULL) {
++			if (sc->sc_txrc[slot]) {
++				struct bnw_node *bn =
++				    (struct bnw_node *)sc->sc_txni[slot];
++
++				/* bits 12-15: number of transmissions */
++				bn->bn_amn.amn_txcnt++;
++				if (!(v0 & 2) || ((v0 >> 12) & 0xf) > 1)
++					bn->bn_amn.amn_retrycnt++;
++			}
++			ieee80211_free_node(sc->sc_txni[slot]);
++			sc->sc_txni[slot] = NULL;
++		}
++		if ((v0 & 2) || sc->sc_txnoack[slot]) {
++			if_statinc(ifp, if_opackets);
++			if (v0 & 2)
++				sc->sc_ntxack++;
++		} else
++			if_statinc(ifp, if_oerrors);
++		sc->sc_txused--;
++		done = 1;
++	}
++	if (done) {
++		sc->sc_tx_timer = sc->sc_txused ? 5 : 0;
++		ifp->if_flags &= ~IFF_OACTIVE;
++		bnw_start(ifp);
++	}
++}
++
++static void
++bnw_softintr(void *arg)
++{
++	struct bnw_softc *sc = arg;
++	uint32_t reason, dma;
++	int s;
++
++	s = splnet();
++	if (sc->sc_running) {
++		reason = bnw_reg_read4(sc, D11_IRQ_REASON);
++		if (reason != 0)
++			bnw_reg_write4(sc, D11_IRQ_REASON, reason);
++		dma = bnw_reg_read4(sc, D11_DMA0_REASON);
++		if (dma != 0)
++			bnw_reg_write4(sc, D11_DMA0_REASON, dma);
++		if (reason & 0x00000040)	/* PMQ entries */
++			bnw_phy_pmq_drain(sc->sc_phy);
++		bnw_rxeof(sc);
++		bnw_txeof(sc);
++		/* a PS-Poll puts the frame it releases on the send queue */
++		if (!IFQ_IS_EMPTY(&sc->sc_if.if_snd))
++			bnw_start(&sc->sc_if);
++		if (sc->sc_beacon_dirty)
++			bnw_beacon_upload(sc);
++		bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
++	}
++	splx(s);
++}
++
++static int
++bnw_intr(void *arg)
++{
++	struct bnw_softc *sc = arg;
++	uint32_t reason;
++
++	if (!sc->sc_running)
++		return 0;
++	reason = bnw_reg_read4(sc, D11_IRQ_REASON);
++	if (reason == 0xffffffff)
++		return 0;
++	if ((reason & BNW_IRQ_MASK) == 0 &&
++	    bnw_reg_read4(sc, D11_DMA0_REASON) == 0) {
++		if (sc->sc_nstray++ == 1000)
++			aprint_error_dev(sc->sc_dev, "stray interrupts, reason "
++			    "0x%08x rx status 0x%08x\n", reason,
++			    bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS));
++		return 0;
++	}
++	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
++	if (sc->sc_nintr++ == 0)
++		aprint_normal_dev(sc->sc_dev, "first interrupt, reason "
++		    "0x%08x\n", reason);
++	softint_schedule(sc->sc_sih);
++	return 1;
++}
++
++static void	bnw_amrr_node(void *, struct ieee80211_node *);
++
++/*
++ * Until an interrupt has been seen, poll every tick; afterwards this
++ * only catches a lost one.
++ */
++static void
++bnw_tick(void *arg)
++{
++	struct bnw_softc *sc = arg;
++
++	if (!sc->sc_running)
++		return;
++	softint_schedule(sc->sc_sih);
++	if (sc->sc_nintr != 0 && ++sc->sc_amrrtick >= 2) {
++		int s = splnet();
++
++		sc->sc_amrrtick = 0;
++		if (sc->sc_ic.ic_opmode == IEEE80211_M_STA)
++			bnw_amrr_node(sc, sc->sc_ic.ic_bss);
++		else
++			ieee80211_iterate_nodes(&sc->sc_ic.ic_sta,
++			    bnw_amrr_node, sc);
++		splx(s);
++	}
++	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
++		sc->sc_dbgtick = 0;
++		printf("%s: tx %u acked %u rx %u undecrypted %u; ring max %u "
++		    "full %u, queue %d drops %" PRIu64 "; after-DTIM %u "
++		    "(waiting %d, dropped %u)\n",
++		    device_xname(sc->sc_dev), sc->sc_ntx, sc->sc_ntxack,
++		    sc->sc_nrx, sc->sc_nrxnodec, sc->sc_txmax, sc->sc_txfull,
++		    sc->sc_if.if_snd.ifq_len, sc->sc_if.if_snd.ifq_drops,
++		    sc->sc_nmcast, sc->sc_mcused, sc->sc_mcdrop);
++		sc->sc_txmax = 0;
++		bnw_phy_debug(sc->sc_phy, device_xname(sc->sc_dev));
++	}
++	callout_schedule(&sc->sc_tick_ch, sc->sc_nintr != 0 ? hz / 2 : 1);
++}
++
++static void
++bnw_next_scan(void *arg)
++{
++	struct bnw_softc *sc = arg;
++	struct ieee80211com *ic = &sc->sc_ic;
++	int s;
++
++	s = splnet();
++	if (ic->ic_state == IEEE80211_S_SCAN)
++		ieee80211_next_scan(ic);
++	splx(s);
++}
++
++static bool
++bnw_rate_is_ofdm(int rate)
++{
++	return rate != 2 && rate != 4 && rate != 11 && rate != 22;
++}
++
++/* SIFS and an ACK at the control rate for this rate, in microseconds */
++static int
++bnw_ack_dur(int rate)
++{
++	if (!bnw_rate_is_ofdm(rate))
++		return 10 + 192 + (14 * 8 * 2 + 1) / (rate <= 2 ? 2 : 4);
++	if (rate >= 48)
++		return 10 + 28 + 6;
++	if (rate >= 24)
++		return 10 + 32 + 6;
++	return 10 + 44 + 6;
++}
++
++/* Linux b43_generate_plcp_hdr(); rate in 500 kb/s, octets with the FCS */
++static void
++bnw_plcp(uint8_t *p, int octets, int rate)
++{
++	static const uint8_t ofdm[] = { 0xb, 0xf, 0xa, 0xe, 0x9, 0xd, 0x8, 0xc };
++	static const uint8_t ofdmrate[] = { 12, 18, 24, 36, 48, 72, 96, 108 };
++	uint32_t plen;
++	int i;
++
++	memset(p, 0, BNW_PLCP_LEN);
++	if (bnw_rate_is_ofdm(rate)) {
++		for (i = 0; i < 7 && ofdmrate[i] != rate; i++)
++			continue;
++		le32enc(p, ofdm[i] | (octets << 5));
++		return;
++	}
++	plen = octets * 16 / rate;
++	p[1] = 0x04;
++	if (octets * 16 % rate > 0) {
++		plen++;
++		if (rate == 22 && octets * 8 % 11 < 4)
++			p[1] = 0x84;
++	}
++	p[0] = rate * 5;	/* 0x0a, 0x14, 0x37, 0x6e */
++	le16enc(p + 2, plen);
++}
++
++/* PHY TX control word 1: 20 MHz, SISO, coding rate and modulation */
++static uint16_t
++bnw_phy_ctl1(int rate)
++{
++	switch (rate) {
++	case 12:	return 0x0002;			/* 1/2 BPSK */
++	case 18:	return 0x0002 | 0x0200;		/* 3/4 BPSK */
++	case 24:	return 0x0002 | 0x0800;		/* 1/2 QPSK */
++	case 36:	return 0x0002 | 0x0200 | 0x0800;
++	case 48:	return 0x0002 | 0x1000;		/* 1/2 QAM16 */
++	case 72:	return 0x0002 | 0x0200 | 0x1000;
++	case 96:	return 0x0002 | 0x0100 | 0x1800;	/* 2/3 QAM64 */
++	case 108:	return 0x0002 | 0x0200 | 0x1800;
++	default:	return 0x0002;			/* CCK */
++	}
++}
++
++/* Queue one frame; takes the mbuf and the node reference. */
++static void
++bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
++    struct ieee80211_key *k)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	struct ifnet *ifp = &sc->sc_if;
++	struct ieee80211_frame *wh;
++	uint32_t *d, ctl0;
++	uint8_t *h;
++	uint32_t macctl;
++	uint8_t *kva = sc->sc_txkva;
++	bus_addr_t pa = sc->sc_txseg.ds_addr;
++	int slot = sc->sc_txidx, len = m->m_pkthdr.len, rate, fb, plen, hl;
++	bool mcast, afterdtim = false;
++
++	if (len < (int)sizeof(struct ieee80211_frame_min) ||
++	    len > BNW_BUFSIZE - BNW_TXH_LEN - IEEE80211_CRC_LEN) {
++		m_freem(m);
++		if (ni != NULL)
++			ieee80211_free_node(ni);
++		if_statinc(ifp, if_oerrors);
++		return;
++	}
++	/*
++	 * While a station sleeps, group-addressed frames go to the FIFO
++	 * that the chip empties right after a DTIM beacon; the microcode
++	 * announces them in the TIM element.
++	 */
++	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ic->ic_ps_sta > 0 &&
++	    m->m_len >= (int)sizeof(struct ieee80211_frame_min) &&
++	    IEEE80211_IS_MULTICAST(mtod(m, struct ieee80211_frame *)->i_addr1)) {
++		if (sc->sc_mcused >= BNW_NSLOTS - 1 ||
++		    sc->sc_mcbusy[sc->sc_mcidx]) {
++			m_freem(m);
++			if (ni != NULL)
++				ieee80211_free_node(ni);
++			sc->sc_mcdrop++;
++			if_statinc(ifp, if_oerrors);
++			return;
++		}
++		afterdtim = true;
++		kva = sc->sc_mckva;
++		pa = sc->sc_mcseg.ds_addr;
++		slot = sc->sc_mcidx;
++	}
++	h = BNW_BUF(kva, slot);
++	wh = (struct ieee80211_frame *)(h + BNW_TXH_LEN);
++	m_copydata(m, 0, len, wh);
++	m_freem(m);
++	mcast = IEEE80211_IS_MULTICAST(wh->i_addr1);
++
++	rate = 2;
++	if (!afterdtim)
++		sc->sc_txrc[slot] = false;
++	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
++	    IEEE80211_FC0_TYPE_DATA && !mcast && ni != NULL &&
++	    ni->ni_rates.rs_nrates > 0) {
++		if (ic->ic_fixed_rate != -1 &&
++		    ic->ic_fixed_rate < ni->ni_rates.rs_nrates)
++			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
++		else {
++			rate = ni->ni_rates.rs_rates[ni->ni_txrate];
++			if (!afterdtim)
++				sc->sc_txrc[slot] = true;
++		}
++		rate &= IEEE80211_RATE_VAL;
++		if (rate == 0)
++			rate = 2;
++	}
++	fb = bnw_rate_is_ofdm(rate) ? 12 : 2;
++	if (!mcast && len >= (int)sizeof(struct ieee80211_frame))
++		le16enc(wh->i_dur, bnw_ack_dur(rate));
++
++	memset(h, 0, BNW_TXH_LEN);
++	macctl = 0x8 /* start of MSDU */ | (mcast ? 0 : 0x1 /* ACK */);
++	plen = len + IEEE80211_CRC_LEN;
++	if (k != NULL && !(k->wk_flags & IEEE80211_KEY_SWCRYPT) &&
++	    k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM &&
++	    k->wk_keyix < BNW_NKEYS && sc->sc_hwkey[k->wk_keyix].hk_algo != 0) {
++		/*
++		 * The chip encrypts: key slot and algorithm, a copy of the
++		 * CCMP header, and room on the air for the MIC it appends.
++		 */
++		hl = ieee80211_hdrspace(ic, wh);
++		if (len >= hl + 8) {
++			macctl |= (uint32_t)k->wk_keyix << 20 |
++			    BNW_ALGO_AES << 16;
++			memcpy(h + 22, (uint8_t *)wh + hl, 8);
++			plen += IEEE80211_WEP_MICLEN;
++		}
++	}
++	le32enc(h + 0, macctl);
++	h[4] = wh->i_fc[0];
++	h[5] = wh->i_fc[1];
++	le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
++	le16enc(h + 10, bnw_phy_ctl1(rate));
++	le16enc(h + 12, bnw_phy_ctl1(fb));
++	bnw_plcp(h + 112, plen, rate);
++	h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
++	h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
++	h[21] = sc->sc_curchan;
++	memcpy(h + 38, wh->i_addr1, 6);
++	bnw_plcp(h + 54, plen, fb);
++	memcpy(h + 60, wh->i_dur, 2);
++	le16enc(h + 76, (afterdtim ? BNW_MC_COOKIE : BNW_TX_COOKIE) | slot);
++
++	d = (uint32_t *)kva + slot * 4;
++	ctl0 = DMA64_CTL0_FRAMESTART | DMA64_CTL0_FRAMEEND | DMA64_CTL0_IRQ;
++	if (slot == BNW_NSLOTS - 1)
++		ctl0 |= DMA64_CTL0_TABLEEND;
++	d[0] = htole32(ctl0);
++	d[1] = htole32(BNW_TXH_LEN + len);
++	d[2] = htole32(pa + BNW_RINGSIZE +
++	    slot * BNW_BUFSIZE);
++	d[3] = htole32(DMA64_ADDRHI_CMT);
++
++	if (afterdtim) {
++		if (ni != NULL)
++			ieee80211_free_node(ni);
++		sc->sc_mcbusy[slot] = true;
++		sc->sc_mcused++;
++		sc->sc_nmcast++;
++		sc->sc_ntx++;
++		sc->sc_mcidx = (slot + 1) % BNW_NSLOTS;
++		bnw_phy_mcast_cookie(sc->sc_phy, BNW_MC_COOKIE | slot);
++		bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXINDEX,
++		    sc->sc_mcidx * 16);
++		return;
++	}
++	sc->sc_txbusy[slot] = true;
++	sc->sc_txnoack[slot] = mcast;
++	sc->sc_txni[slot] = ni;
++	if (++sc->sc_txused > sc->sc_txmax)
++		sc->sc_txmax = sc->sc_txused;
++	sc->sc_ntx++;
++	sc->sc_txidx = (slot + 1) % BNW_NSLOTS;
++	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXINDEX, sc->sc_txidx * 16);
++	sc->sc_tx_timer = 5;
++	ifp->if_timer = 1;
++}
++
++static void
++bnw_start(struct ifnet *ifp)
++{
++	struct bnw_softc *sc = ifp->if_softc;
++	struct ieee80211com *ic = &sc->sc_ic;
++	struct ieee80211_node *ni;
++	struct ieee80211_frame *wh;
++	struct ether_header *eh;
++	struct ieee80211_key *k;
++	struct mbuf *m;
++
++	if ((ifp->if_flags & (IFF_RUNNING | IFF_OACTIVE)) != IFF_RUNNING)
++		return;
++	for (;;) {
++		if (sc->sc_txused >= BNW_NSLOTS - 1 ||
++		    sc->sc_txbusy[sc->sc_txidx]) {
++			ifp->if_flags |= IFF_OACTIVE;
++			sc->sc_txfull++;
++			break;
++		}
++		IF_DEQUEUE(&ic->ic_mgtq, m);
++		if (m != NULL) {
++			ni = M_GETCTX(m, struct ieee80211_node *);
++			M_CLEARCTX(m);
++		} else {
++			if (ic->ic_state != IEEE80211_S_RUN)
++				break;
++			IFQ_DEQUEUE(&ifp->if_snd, m);
++			if (m == NULL)
++				break;
++			if (m->m_len < (int)sizeof(*eh) &&
++			    (m = m_pullup(m, sizeof(*eh))) == NULL) {
++				if_statinc(ifp, if_oerrors);
++				continue;
++			}
++			eh = mtod(m, struct ether_header *);
++			ni = ieee80211_find_txnode(ic, eh->ether_dhost);
++			if (ni == NULL) {
++				m_freem(m);
++				if_statinc(ifp, if_oerrors);
++				continue;
++			}
++			if ((ni->ni_flags & IEEE80211_NODE_PWR_MGT) &&
++			    (m->m_flags & M_PWR_SAV) == 0) {
++				ieee80211_pwrsave(ic, ni, m);
++				ieee80211_free_node(ni);
++				continue;
++			}
++			if (ieee80211_classify(ic, m, ni)) {
++				m_freem(m);
++				ieee80211_free_node(ni);
++				if_statinc(ifp, if_oerrors);
++				continue;
++			}
++			bpf_mtap(ifp, m, BPF_D_OUT);
++			m = ieee80211_encap(ic, m, ni);
++			if (m == NULL) {
++				ieee80211_free_node(ni);
++				if_statinc(ifp, if_oerrors);
++				continue;
++			}
++		}
++		bpf_mtap3(ic->ic_rawbpf, m, BPF_D_OUT);
++		wh = mtod(m, struct ieee80211_frame *);
++		k = NULL;
++		if ((wh->i_fc[1] & IEEE80211_FC1_WEP) &&
++		    (k = ieee80211_crypto_encap(ic, ni, m)) == NULL) {
++			m_freem(m);
++			if (ni != NULL)
++				ieee80211_free_node(ni);
++			if_statinc(ifp, if_oerrors);
++			continue;
++		}
++		bnw_tx(sc, m, ni, k);
++	}
++}
++
++static void
++bnw_txflush(struct bnw_softc *sc)
++{
++	int i;
++
++	for (i = 0; i < BNW_NSLOTS; i++) {
++		if (sc->sc_txni[i] != NULL)
++			ieee80211_free_node(sc->sc_txni[i]);
++		sc->sc_txni[i] = NULL;
++		sc->sc_txbusy[i] = false;
++		sc->sc_mcbusy[i] = false;
++	}
++	sc->sc_txused = sc->sc_mcused = 0;
++	sc->sc_tx_timer = 0;
++}
++
++static void
++bnw_watchdog(struct ifnet *ifp)
++{
++	struct bnw_softc *sc = ifp->if_softc;
++
++	ifp->if_timer = 0;
++	if (!sc->sc_running)
++		return;
++	if (sc->sc_tx_timer > 0 && --sc->sc_tx_timer == 0) {
++		aprint_error_dev(sc->sc_dev, "transmit timeout: %d frames "
++		    "queued, tx status 0x%08x, irq 0x%08x\n", sc->sc_txused,
++		    bnw_reg_read4(sc, D11_DMA_TX + DMA64_TXSTATUS),
++		    bnw_reg_read4(sc, D11_IRQ_REASON));
++		if_statinc(ifp, if_oerrors);
++		bnw_txflush(sc);
++		ifp->if_flags &= ~IFF_OACTIVE;
++	}
++	ieee80211_watchdog(&sc->sc_ic);
++	ifp->if_timer = 1;
++}
++
++static int
++bnw_init(struct ifnet *ifp)
++{
++	static const uint8_t zero[IEEE80211_ADDR_LEN];
++	struct bnw_softc *sc = ifp->if_softc;
++	struct ieee80211com *ic = &sc->sc_ic;
++
++	bnw_stop(ifp, 0);
++
++	IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(ifp->if_sadl));
++	bnw_dma_start(sc);
++	bnw_phy_set_addrs(sc->sc_phy, ic->ic_myaddr, zero);
++	bnw_phy_set_opmode(sc->sc_phy, ic->ic_opmode == IEEE80211_M_HOSTAP,
++	    (ifp->if_flags & IFF_PROMISC) != 0 ||
++	    ic->ic_opmode == IEEE80211_M_MONITOR, 1);
++	bnw_reg_write4(sc, D11_IRQ_REASON, bnw_reg_read4(sc, D11_IRQ_REASON));
++	bnw_reg_write4(sc, D11_DMA0_REASON, bnw_reg_read4(sc, D11_DMA0_REASON));
++	while (bnw_reg_read4(sc, D11_XMITSTAT0) & 1)
++		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
++	bnw_phy_mac_enable(sc->sc_phy);
++	sc->sc_running = true;
++	bnw_set_chan(sc, ic->ic_curchan);
++	bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
++
++	ifp->if_flags |= IFF_RUNNING;
++	ifp->if_flags &= ~IFF_OACTIVE;
++	ifp->if_timer = 1;
++	callout_schedule(&sc->sc_tick_ch, 1);
++
++	if (ic->ic_opmode == IEEE80211_M_MONITOR)
++		ieee80211_new_state(ic, IEEE80211_S_RUN, -1);
++	else if (ic->ic_roaming != IEEE80211_ROAMING_MANUAL)
++		ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
++	return 0;
++}
++
++static void
++bnw_stop(struct ifnet *ifp, int disable)
++{
++	struct bnw_softc *sc = ifp->if_softc;
++	struct ieee80211com *ic = &sc->sc_ic;
++
++	callout_stop(&sc->sc_scan_ch);
++	callout_stop(&sc->sc_tick_ch);
++	ieee80211_new_state(ic, IEEE80211_S_INIT, -1);
++	ifp->if_flags &= ~(IFF_RUNNING | IFF_OACTIVE);
++	ifp->if_timer = 0;
++	if (!sc->sc_running)
++		return;
++	sc->sc_running = false;
++	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
++	bnw_phy_mac_suspend(sc->sc_phy);
++	bnw_dma_stop(sc);
++	bnw_txflush(sc);
++}
++
++/*
++ * Access point: give the microcode the current beacon.  It is called
++ * again when the TIM changes, or when both templates were busy.
++ */
++static void
++bnw_beacon_upload(struct bnw_softc *sc)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	uint8_t buf[0x200];
++	int len;
++
++	if (sc->sc_beacon == NULL || !sc->sc_running)
++		return;
++	ieee80211_beacon_update(ic, ic->ic_bss, &sc->sc_bo, sc->sc_beacon, 0);
++	len = MIN(sc->sc_beacon->m_pkthdr.len, (int)sizeof(buf) - 6);
++	m_copydata(sc->sc_beacon, 0, len, buf);
++	sc->sc_beacon_dirty =
++	    bnw_phy_beacon_set(sc->sc_phy, buf, len) == EBUSY;
++}
++
++static void
++bnw_set_tim(struct ieee80211_node *ni, int set)
++{
++	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
++
++	(*sc->sc_set_tim)(ni, set);
++	sc->sc_beacon_dirty = true;
++	bnw_beacon_upload(sc);
++}
++
++/*
++ * Keys in the chip.  Slots 0-3 hold the default (group) keys, indexed by
++ * key ID; the others hold one pairwise key each, which the chip finds by
++ * the station address.  Only AES-CCM is done by the chip; any other cipher
++ * stays in net80211 (the key is flagged IEEE80211_KEY_SWCRYPT for it).
++ */
++static int
++bnw_key_alloc(struct ieee80211com *ic, const struct ieee80211_key *k,
++    ieee80211_keyix *keyix, ieee80211_keyix *rxkeyix)
++{
++	struct bnw_softc *sc = ic->ic_ifp->if_softc;
++	int i;
++
++	if (k >= &ic->ic_nw_keys[0] &&
++	    k < &ic->ic_nw_keys[IEEE80211_WEP_NKID])
++		i = k - ic->ic_nw_keys;
++	else {
++		for (i = BNW_NGROUPKEYS; i < BNW_NKEYS &&
++		    sc->sc_hwkey[i].hk_used; i++)
++			continue;
++		if (i == BNW_NKEYS)
++			return 0;	/* net80211 falls back to software */
++	}
++	sc->sc_hwkey[i].hk_used = true;
++	*keyix = *rxkeyix = i;
++	return 1;
++}
++
++static void
++bnw_key_write(struct bnw_softc *sc, int i)
++{
++	struct bnw_hwkey *hk = &sc->sc_hwkey[i];
++	int s = splnet();
++
++	bnw_phy_key_write(sc->sc_phy, i, hk->hk_algo,
++	    hk->hk_algo != 0 ? hk->hk_key : NULL,
++	    hk->hk_algo != 0 ? hk->hk_mac : NULL);
++	splx(s);
++}
++
++static int
++bnw_key_delete(struct ieee80211com *ic, const struct ieee80211_key *k)
++{
++	struct bnw_softc *sc = ic->ic_ifp->if_softc;
++
++	if (k->wk_keyix >= BNW_NKEYS)
++		return 1;
++	memset(&sc->sc_hwkey[k->wk_keyix], 0, sizeof(sc->sc_hwkey[0]));
++	bnw_key_write(sc, k->wk_keyix);
++	return 1;
++}
++
++static int
++bnw_key_set(struct ieee80211com *ic, const struct ieee80211_key *k,
++    const uint8_t mac[IEEE80211_ADDR_LEN])
++{
++	struct bnw_softc *sc = ic->ic_ifp->if_softc;
++	struct bnw_hwkey *hk;
++
++	if (k->wk_keyix >= BNW_NKEYS)
++		return (k->wk_flags & IEEE80211_KEY_SWCRYPT) != 0;
++	hk = &sc->sc_hwkey[k->wk_keyix];
++	hk->hk_used = true;
++	if ((k->wk_flags & IEEE80211_KEY_SWCRYPT) ||
++	    k->wk_cipher->ic_cipher != IEEE80211_CIPHER_AES_CCM ||
++	    k->wk_keylen != 16) {
++		hk->hk_algo = 0;
++		bnw_key_write(sc, k->wk_keyix);
++		return (k->wk_flags & IEEE80211_KEY_SWCRYPT) != 0;
++	}
++	hk->hk_algo = BNW_ALGO_AES;
++	memcpy(hk->hk_key, k->wk_key, 16);
++	IEEE80211_ADDR_COPY(hk->hk_mac, mac);
++	bnw_key_write(sc, k->wk_keyix);
++	if (sc->sc_if.if_flags & IFF_DEBUG)
++		printf("%s: AES-CCM key in chip slot %d\n",
++		    device_xname(sc->sc_dev), k->wk_keyix);
++	return 1;
++}
++
++static struct ieee80211_node *
++bnw_node_alloc(struct ieee80211_node_table *nt)
++{
++	struct bnw_node *bn;
++
++	bn = malloc(sizeof(*bn), M_80211_NODE, M_NOWAIT | M_ZERO);
++	return bn != NULL ? &bn->bn_ni : NULL;
++}
++
++/* AMRR: once a second, move each station's rate by its retry ratio */
++static void
++bnw_amrr_node(void *arg, struct ieee80211_node *ni)
++{
++	struct bnw_softc *sc = arg;
++	struct bnw_node *bn = (struct bnw_node *)ni;
++	int old = ni->ni_txrate;
++
++	if (ni->ni_rates.rs_nrates == 0 ||
++	    bn->bn_amn.amn_success_threshold == 0)
++		return;
++	ieee80211_amrr_choose(&sc->sc_amrr, ni, &bn->bn_amn);
++	if (ni->ni_txrate != old && (sc->sc_if.if_flags & IFF_DEBUG))
++		printf("%s: %s rate %d -> %d (x 500 kb/s)\n",
++		    device_xname(sc->sc_dev), ether_sprintf(ni->ni_macaddr),
++		    ni->ni_rates.rs_rates[old] & IEEE80211_RATE_VAL,
++		    ni->ni_rates.rs_rates[ni->ni_txrate] & IEEE80211_RATE_VAL);
++}
++
++/* Start at 24 Mb/s or the best rate below it; AMRR takes it from there. */
++static void
++bnw_newassoc(struct ieee80211_node *ni, int isnew)
++{
++	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
++	int i;
++
++	ieee80211_amrr_node_init(&sc->sc_amrr, &((struct bnw_node *)ni)->bn_amn);
++
++	for (i = ni->ni_rates.rs_nrates - 1; i > 0 &&
++	    (ni->ni_rates.rs_rates[i] & IEEE80211_RATE_VAL) > 48; i--)
++		continue;
++	ni->ni_txrate = MAX(i, 0);
++	if (ni != ni->ni_ic->ic_bss)
++		printf("%s: station %s %sassociated, aid %d, %d rates, "
++		    "start %d.%d Mb/s\n", ni->ni_ic->ic_ifp->if_xname,
++		    ether_sprintf(ni->ni_macaddr), isnew ? "" : "re",
++		    IEEE80211_AID(ni->ni_associd), ni->ni_rates.rs_nrates,
++		    (ni->ni_rates.rs_rates[ni->ni_txrate] &
++		    IEEE80211_RATE_VAL) / 2,
++		    (ni->ni_rates.rs_rates[ni->ni_txrate] & 1) * 5);
++}
++
++static void
++bnw_updateslot(struct ifnet *ifp)
++{
++	struct bnw_softc *sc = ifp->if_softc;
++
++	if (sc->sc_running)
++		bnw_phy_set_slot(sc->sc_phy,
++		    (sc->sc_ic.ic_flags & IEEE80211_F_SHSLOT) != 0);
++}
++
++static int
++bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
++{
++	static const uint8_t zero[IEEE80211_ADDR_LEN];
++	struct bnw_softc *sc = ic->ic_ifp->if_softc;
++	int error;
++
++	callout_stop(&sc->sc_scan_ch);
++	if (nstate != IEEE80211_S_INIT && sc->sc_running) {
++		bnw_set_chan(sc, ic->ic_curchan);
++		bnw_phy_set_addrs(sc->sc_phy, ic->ic_myaddr,
++		    nstate == IEEE80211_S_SCAN ? zero : ic->ic_bss->ni_bssid);
++	}
++	if (sc->sc_beacon != NULL) {
++		m_freem(sc->sc_beacon);
++		sc->sc_beacon = NULL;
++	}
++	error = (*sc->sc_newstate)(ic, nstate, arg);
++	if (nstate == IEEE80211_S_SCAN && sc->sc_running)
++		callout_schedule(&sc->sc_scan_ch, hz / 5);
++	if (nstate == IEEE80211_S_RUN && sc->sc_running) {
++		bnw_newassoc(ic->ic_bss, 1);
++		bnw_updateslot(ic->ic_ifp);
++		if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
++			sc->sc_beacon = ieee80211_beacon_alloc(ic, ic->ic_bss,
++			    &sc->sc_bo);
++			if (sc->sc_beacon == NULL)
++				aprint_error_dev(sc->sc_dev, "no beacon\n");
++			bnw_phy_beacon_interval(sc->sc_phy,
++			    ic->ic_bss->ni_intval);
++			bnw_beacon_upload(sc);
++		}
++	}
++	return error;
++}
++
++static int
++bnw_ioctl(struct ifnet *ifp, u_long cmd, void *data)
++{
++	struct bnw_softc *sc = ifp->if_softc;
++	struct ieee80211com *ic = &sc->sc_ic;
++	int s, error = 0;
++
++	s = splnet();
++	switch (cmd) {
++	case SIOCSIFFLAGS:
++		if ((error = ifioctl_common(ifp, cmd, data)) != 0)
++			break;
++		if (ifp->if_flags & IFF_UP) {
++			if ((ifp->if_flags & IFF_RUNNING) == 0)
++				error = bnw_init(ifp);
++			else
++				bnw_phy_set_opmode(sc->sc_phy,
++				    ic->ic_opmode == IEEE80211_M_HOSTAP,
++				    (ifp->if_flags & IFF_PROMISC) != 0 ||
++				    ic->ic_opmode == IEEE80211_M_MONITOR, 1);
++		} else if (ifp->if_flags & IFF_RUNNING)
++			bnw_stop(ifp, 1);
++		break;
++	case SIOCADDMULTI:
++	case SIOCDELMULTI:
++		/* all multicast frames of the BSS are received anyway */
++		if ((error = ether_ioctl(ifp, cmd, data)) == ENETRESET)
++			error = 0;
++		break;
++	default:
++		error = ieee80211_ioctl(ic, cmd, data);
++		break;
++	}
++	if (error == ENETRESET) {
++		if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
++		    (IFF_UP | IFF_RUNNING) &&
++		    ic->ic_roaming != IEEE80211_ROAMING_MANUAL)
++			error = bnw_init(ifp);
++		else
++			error = 0;
++	}
++	splx(s);
++	return error;
++}
++
++static int
++bnw_media_change(struct ifnet *ifp)
++{
++	int error;
++
++	error = ieee80211_media_change(ifp);
++	if (error != ENETRESET)
++		return error;
++	if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING))
++		return bnw_init(ifp);
++	return 0;
++}
++
++static void
++bnw_net_attach(struct bnw_softc *sc)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	struct ifnet *ifp = &sc->sc_if, *eth;
++	char intrbuf[PCI_INTRSTR_LEN];
++	pcireg_t cmd, irqmask;
++	int i, error;
++
++	if ((error = bnw_dma_alloc(sc, &sc->sc_rxseg, &sc->sc_rxkva)) != 0 ||
++	    (error = bnw_dma_alloc(sc, &sc->sc_txseg, &sc->sc_txkva)) != 0 ||
++	    (error = bnw_dma_alloc(sc, &sc->sc_mcseg, &sc->sc_mckva)) != 0) {
++		aprint_error_dev(sc->sc_dev, "DMA memory: %d\n", error);
++		return;
++	}
++	cmd = pci_conf_read(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG);
++	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
++	    (cmd & 0xffff) | PCI_COMMAND_MASTER_ENABLE);
++
++	callout_init(&sc->sc_scan_ch, 0);
++	callout_setfunc(&sc->sc_scan_ch, bnw_next_scan, sc);
++	callout_init(&sc->sc_tick_ch, 0);
++	callout_setfunc(&sc->sc_tick_ch, bnw_tick, sc);
++	sc->sc_sih = softint_establish(SOFTINT_NET, bnw_softintr, sc);
++	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
++	/*
++	 * As Linux bcma_host_pci_irq_ctl(): route the 802.11 core's
++	 * interrupt (core index 1) to PCI INTA, and allow INTx.
++	 */
++	irqmask = pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_IRQMASK);
++	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_IRQMASK,
++	    irqmask | (1 << (8 + 1)));
++	cmd = pci_conf_read(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG);
++	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
++	    (cmd & 0xffff) & ~PCI_COMMAND_INTERRUPT_DISABLE);
++	aprint_normal_dev(sc->sc_dev, "PCI irqmask 0x%08x -> 0x%08x, "
++	    "command 0x%04x\n", irqmask,
++	    pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_IRQMASK),
++	    cmd & 0xffff);
++	if (sc->sc_intr_ok)
++		sc->sc_ih = pci_intr_establish(sc->sc_pc, sc->sc_pih, IPL_NET,
++		    bnw_intr, sc);
++	if (sc->sc_ih != NULL)
++		aprint_normal_dev(sc->sc_dev, "interrupting at %s\n",
++		    pci_intr_string(sc->sc_pc, sc->sc_pih, intrbuf,
++		    sizeof(intrbuf)));
++	else
++		aprint_error_dev(sc->sc_dev, "no interrupt, polling\n");
++	sc->sc_curchan = 1;
++	bnw_phy_run(sc->sc_phy);
++
++	/*
++	 * The board's SROM has no address for the wireless interface:
++	 * use the Ethernet address, locally administered.
++	 */
++	if ((eth = ifunit("bcmeth0")) != NULL && eth->if_sadl != NULL) {
++		IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(eth->if_sadl));
++		ic->ic_myaddr[0] = (ic->ic_myaddr[0] | 0x02) & ~0x01;
++		ic->ic_myaddr[5] ^= 0x10;
++	} else {
++		static const uint8_t a[] = { 0x02, 0x10, 0x18, 0x43, 0x21, 0x70 };
++
++		IEEE80211_ADDR_COPY(ic->ic_myaddr, a);
++	}
++
++	ifp->if_softc = sc;
++	ifp->if_init = bnw_init;
++	ifp->if_ioctl = bnw_ioctl;
++	ifp->if_start = bnw_start;
++	ifp->if_watchdog = bnw_watchdog;
++	ifp->if_stop = bnw_stop;
++	ifp->if_flags = IFF_SIMPLEX | IFF_BROADCAST | IFF_MULTICAST;
++	strlcpy(ifp->if_xname, device_xname(sc->sc_dev), IFNAMSIZ);
++	IFQ_SET_READY(&ifp->if_snd);
++
++	ic->ic_ifp = ifp;
++	ic->ic_phytype = IEEE80211_T_OFDM;
++	ic->ic_opmode = IEEE80211_M_STA;
++	ic->ic_state = IEEE80211_S_INIT;
++	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
++	    IEEE80211_C_SHPREAMBLE |
++	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM;
++	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
++	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
++	/* the imported 2057 rev 14 channel table ends at channel 11 */
++	for (i = 1; i <= 11; i++) {
++		ic->ic_channels[i].ic_freq =
++		    ieee80211_ieee2mhz(i, IEEE80211_CHAN_2GHZ);
++		ic->ic_channels[i].ic_flags = IEEE80211_CHAN_CCK |
++		    IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN |
++		    IEEE80211_CHAN_2GHZ;
++	}
++
++	if_initialize(ifp);
++	ieee80211_ifattach(ic);
++	ifp->if_percpuq = if_percpuq_create(ifp);
++	if_register(ifp);
++	sc->sc_newstate = ic->ic_newstate;
++	ic->ic_newstate = bnw_newstate;
++	ic->ic_newassoc = bnw_newassoc;
++	ic->ic_node_alloc = bnw_node_alloc;
++	ic->ic_crypto.cs_key_alloc = bnw_key_alloc;
++	ic->ic_crypto.cs_key_delete = bnw_key_delete;
++	ic->ic_crypto.cs_key_set = bnw_key_set;
++	sc->sc_amrr.amrr_min_success_threshold = 1;
++	sc->sc_amrr.amrr_max_success_threshold = 10;
++	ic->ic_updateslot = bnw_updateslot;
++	sc->sc_set_tim = ic->ic_set_tim;
++	ic->ic_set_tim = bnw_set_tim;
++	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
++	ieee80211_announce(ic);
++}
++
++static void
++bnw_phy_start(struct bnw_softc *sc)
++{
++	struct bnw_phy_args a;
++	uint8_t *sprom = NULL, *iv = NULL, *bsiv = NULL;
++	size_t spromlen = 0, ivlen = 0, bsivlen = 0;
++	int error;
++
++	if (bnw_file_load(sc, BNW_FW_SPROM, &sprom, &spromlen) != 0)
++		return;
++	memset(&a, 0, sizeof(a));
++	a.sc = sc;
++	a.name = device_xname(sc->sc_dev);
++	a.chip_id = sc->sc_chipid & 0xffff;
++	a.chip_rev = (sc->sc_chipid >> 16) & 0xf;
++	a.chip_pkg = (sc->sc_chipid >> 20) & 0xf;
++	a.core_rev = sc->sc_d11rev;
++	a.cc_addr = BNW_ADDR_CC;
++	a.d11_addr = BNW_ADDR_D11;
++	a.d11_wrap = BNW_ADDR_D11_WRAP;
++	a.sprom = sprom;
++	a.sprom_len = spromlen;
++	a.fw_rev = sc->sc_fwrev;
++	a.fw_patch = sc->sc_fwpatch;
++	sc->sc_phy = bnw_phy_attach(&a);
++	firmware_free(sprom, spromlen);
++	if (sc->sc_phy == NULL) {
++		aprint_error_dev(sc->sc_dev, "PHY attach failed\n");
++		return;
++	}
++
++	if (bnw_fw_load(sc, BNW_FW_INITVALS, 'i', &iv, &ivlen) != 0)
++		return;
++	if (bnw_fw_load(sc, BNW_FW_BSINITVALS, 'i', &bsiv, &bsivlen) != 0) {
++		firmware_free(iv, ivlen);
++		return;
++	}
++	error = bnw_phy_chip_init(sc->sc_phy, iv, ivlen, bsiv, bsivlen, 1);
++	firmware_free(iv, ivlen);
++	firmware_free(bsiv, bsivlen);
++	if (error != 0) {
++		aprint_error_dev(sc->sc_dev, "PHY init failed (%d)\n", error);
++		return;
++	}
++	aprint_normal_dev(sc->sc_dev, "PHY and radio initialized, channel 1; "
++	    "macctl 0x%08x\n", bnw_rd4(sc, D11_MACCTL));
++	bnw_net_attach(sc);
++}
++
++static void
++bnw_mountroot(device_t self)
++{
++	struct bnw_softc *sc = device_private(self);
++
++	if (sc->sc_core_up && bnw_ucode_start(sc) == 0)
++		bnw_phy_start(sc);
++}
++
++static int
++bnw_match(device_t parent, cfdata_t cf, void *aux)
++{
++	struct pci_attach_args *pa = aux;
++
++	if (PCI_VENDOR(pa->pa_id) != PCI_VENDOR_BROADCOM)
++		return 0;
++	switch (PCI_PRODUCT(pa->pa_id)) {
++	case 0xa8db:		/* BCM43217 in BCM63xx routers */
++	case 0x4358:		/* BCM43227 */
++	case 0x4359:		/* BCM43228 */
++		return 1;
++	}
++	return 0;
++}
++
++static void
++bnw_attach(device_t parent, device_t self, void *aux)
++{
++	struct bnw_softc *sc = device_private(self);
++	struct pci_attach_args *pa = aux;
++	uint32_t chipid, clk, ioctl, iost, rst;
++	uint16_t phyver, r[3];
++	pcireg_t cmd;
++
++	sc->sc_dev = self;
++	sc->sc_pc = pa->pa_pc;
++	sc->sc_tag = pa->pa_tag;
++	sc->sc_dmat = pa->pa_dmat;
++	sc->sc_intr_ok = pci_intr_map(pa, &sc->sc_pih) == 0;
++
++	if (pci_mapreg_map(pa, PCI_BAR(0),
++	    pci_mapreg_type(pa->pa_pc, pa->pa_tag, PCI_BAR(0)), 0,
++	    &sc->sc_bst, &sc->sc_bsh, NULL, &sc->sc_size) != 0) {
++		aprint_error(": can't map registers\n");
++		return;
++	}
++	cmd = pci_conf_read(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG);
++	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
++	    cmd | PCI_COMMAND_MEM_ENABLE);
++
++	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN, BNW_ADDR_CC);
++	chipid = bnw_rd4(sc, BNW_CC + CC_CHIPID);
++	sc->sc_chipid = chipid;
++	aprint_normal(": BCM%u rev %u, pkg %u\n", chipid & 0xffff,
++	    (chipid >> 16) & 0xf, (chipid >> 20) & 0xf);
++
++	if (!bnw_probe_16bit(sc)) {
++		aprint_error_dev(self, "can't find 16-bit register halves\n");
++		return;
++	}
++
++	clk = bnw_rd4(sc, BNW_CC + CC_CLKCTLST);
++	aprint_normal_dev(self, "cc clkctlst 0x%08x pmuctl 0x%08x cap 0x%08x "
++	    "st 0x%08x res 0x%08x min 0x%08x max 0x%08x\n", clk,
++	    bnw_rd4(sc, BNW_CC + CC_PMUCTL), bnw_rd4(sc, BNW_CC + CC_PMUCAP),
++	    bnw_rd4(sc, BNW_CC + CC_PMUST),
++	    bnw_rd4(sc, BNW_CC + CC_PMU_RES_STATE),
++	    bnw_rd4(sc, BNW_CC + CC_PMU_MINRES),
++	    bnw_rd4(sc, BNW_CC + CC_PMU_MAXRES));
++
++	/*
++	 * Bring-up aid: the chip's PCI configuration, ChipCommon and PMU
++	 * registers, to compare a cold start (CFE) with a start after the
++	 * stock Linux driver has run.
++	 */
++	{
++		int dr, dk;
++
++		for (dr = 0; dr < 0x100; dr += 0x20) {
++			aprint_normal_dev(self, "cfg %02x:", dr);
++			for (dk = 0; dk < 0x20; dk += 4)
++				aprint_normal(" %08x", pci_conf_read(sc->sc_pc,
++				    sc->sc_tag, dr + dk));
++			aprint_normal("\n");
++		}
++		/* ChipCommon answers bus errors above 0x3c */
++		for (dr = 0; dr < 0x40; dr += 0x20) {
++			aprint_normal_dev(self, "cc %03x:", dr);
++			for (dk = 0; dk < 0x20; dk += 4)
++				aprint_normal(" %08x",
++				    bnw_rd4(sc, BNW_CC + dr + dk));
++			aprint_normal("\n");
++		}
++		for (dr = 0x600; dr < 0x620; dr += 0x20) {
++			aprint_normal_dev(self, "cc %03x:", dr);
++			for (dk = 0; dk < 0x20; dk += 4)
++				aprint_normal(" %08x",
++				    bnw_rd4(sc, BNW_CC + dr + dk));
++			aprint_normal("\n");
++		}
++		/* indirect: chip control, regulator control, PLL control */
++		for (dr = 0x650; dr <= 0x660; dr += 8) {
++			aprint_normal_dev(self, "cc ind %03x:", dr);
++			/* counts from the PMU capabilities: 2, 2 and 6 */
++			for (dk = 0; dk < (dr == 0x660 ? 6 : 2); dk++) {
++				bnw_wr4(sc, BNW_CC + dr, dk);
++				aprint_normal(" %08x",
++				    bnw_rd4(sc, BNW_CC + dr + 4));
++			}
++			aprint_normal("\n");
++		}
++	}
++	/* as Linux bcma_pmu_init() for PMU revisions above 1 */
++	bnw_wr4(sc, BNW_CC + CC_PMUCTL,
++	    bnw_rd4(sc, BNW_CC + CC_PMUCTL) | 0x00000200);
++
++	/* window 2 on the 802.11 core's wrapper: always readable */
++	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN2,
++	    BNW_ADDR_D11_WRAP);
++	sc->sc_win2 = BNW_ADDR_D11_WRAP;
++	aprint_normal_dev(self, "window 1 0x%08x window 2 0x%08x, wrapper "
++	    "reset status 0x%08x\n",
++	    pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN),
++	    pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN2),
++	    bnw_rd4(sc, BNW_WIN2 + 0x804));
++	/* 802.11 core revision of this chip (from its EROM) */
++	sc->sc_d11rev = 30;
++	ioctl = bnw_rd4(sc, BNW_WIN2 + AI_IOCTL);
++	iost = bnw_rd4(sc, BNW_WIN2 + AI_IOST);
++	rst = bnw_rd4(sc, BNW_WIN2 + AI_RESETCTL);
++	aprint_normal_dev(self, "d11 wrapper before: ioctl 0x%08x iost 0x%08x "
++	    "resetctl 0x%08x\n", ioctl, iost, rst);
++
++	if ((clk & CC_CLKCTLST_ALPAVAIL) == 0) {
++		aprint_error_dev(self, "no backplane clock (ALP), "
++		    "802.11 core left in reset\n");
++		return;
++	}
++
++	bnw_core_reset(sc);
++	ioctl = bnw_rd4(sc, BNW_WIN2 + AI_IOCTL);
++	iost = bnw_rd4(sc, BNW_WIN2 + AI_IOST);
++	rst = bnw_rd4(sc, BNW_WIN2 + AI_RESETCTL);
++	aprint_normal_dev(self, "d11 wrapper after:  ioctl 0x%08x iost 0x%08x "
++	    "resetctl 0x%08x\n", ioctl, iost, rst);
++	if (rst & AI_RESETCTL_RESET) {
++		aprint_error_dev(self, "802.11 core stays in reset\n");
++		return;
++	}
++	if ((iost & 0x00001000) == 0) {
++		/*
++		 * The 64-bit DMA status bit is tied high in a live core.
++		 * Reading the core now would end in a bus error.
++		 */
++		aprint_error_dev(self, "802.11 core does not answer "
++		    "(cold chip), Wi-Fi left off\n");
++		return;
++	}
++
++	/* window 1 on the 802.11 core itself */
++	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN, BNW_ADDR_D11);
++	aprint_normal_dev(self, "reading the 802.11 core...\n");
++	aprint_normal_dev(self, "d11 macctl 0x%08x clkctlst 0x%08x\n",
++	    bnw_rd4(sc, BNW_WIN1 + D11_MACCTL),
++	    bnw_rd4(sc, BNW_WIN1 + D11_CLKCTLST));
++
++	phyver = bnw_rd2(sc, BNW_WIN1 + D11_PHY_VER);
++	for (int i = 0; i < 3; i++) {
++		bnw_wr2(sc, BNW_WIN1 + D11_RADIO_CTL, i);
++		r[i] = bnw_rd2(sc, BNW_WIN1 + D11_RADIO_DATA);
++	}
++	aprint_normal_dev(self, "PHY analog %u type %u rev %u (0x%04x); "
++	    "radio 0x%04x rev %u (%04x %04x %04x)\n",
++	    (phyver >> 12) & 0xf, (phyver >> 8) & 0xf, phyver & 0xff, phyver,
++	    (r[2] << 8) | r[1], r[0] & 0xf, r[0], r[1], r[2]);
++
++	sc->sc_core_up = true;
++	config_mountroot(self, bnw_mountroot);
++}
+diff --git a/sys/arch/evbmips/bcm63381/ifgw.c b/sys/arch/evbmips/bcm63381/ifgw.c
+new file mode 100644
+index 000000000..e12a23857
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/ifgw.c
+@@ -0,0 +1,418 @@
++/*	$NetBSD$	*/
++
++/*
++ * ifgw: IPv4 packets that come in on one interface and are not for the
++ * router itself leave through a chosen interface and gateway, whatever
++ * the routing table says.  This gives the second LAN of the BCM63381
++ * router its own Internet connection (NetBSD has one routing table and
++ * npf no "route-to").
++ *
++ *	hw.ifgw.in	interface the packets come in on (lan1)
++ *	hw.ifgw.out	interface they leave through (bnw0, wan0)
++ *	hw.ifgw.gateway	next hop on that interface; 0.0.0.0 switches it off
++ *
++ * The hook runs before the packet filter on input, and runs the output
++ * filters of the chosen interface itself, so NAT applies as usual.  The
++ * answers come back through the normal path.  Packets larger than the
++ * MTU of the outgoing interface are dropped.
++ *
++ * The same hooks count IPv4 bytes per device on the LAN side (bcmeth0
++ * and lan1), by address: hw.ifgw.acct is a table of struct ifacct_ent,
++ * read by the dashboard.  When the table is full the entry that was
++ * quiet the longest is reused.
++ *
++ * They also hold a device to a speed: hw.ifgw.limit takes "address down
++ * up" in kbit/s (0 0 removes the entry, "clear" removes all).  It is a
++ * token bucket per direction that drops what does not fit; TCP slows
++ * down to it.  Traffic with the router itself is not limited.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/mbuf.h>
++#include <sys/socket.h>
++#include <sys/sysctl.h>
++
++#include <net/if.h>
++#include <net/pfil.h>
++
++#include <netinet/in.h>
++#include <netinet/in_systm.h>
++#include <netinet/in_var.h>
++#include <netinet/ip.h>
++#include <netinet/ip_var.h>
++
++extern pfil_head_t	*inet_pfil_hook;	/* netinet/ip_input.c */
++
++static char		ifgw_in[IFNAMSIZ];
++static char		ifgw_out[IFNAMSIZ];
++static struct in_addr	ifgw_gw;		/* 0: off */
++static bool		ifgw_hooked;
++static uint64_t		ifgw_npkts, ifgw_ndrops;
++
++#define	IFACCT_N	64
++struct ifacct_ent {
++	uint32_t	addr;		/* network order; 0: free */
++	uint32_t	last;		/* time_uptime of the last packet */
++	uint64_t	rx;		/* bytes to the device */
++	uint64_t	tx;		/* bytes from the device */
++};
++static struct ifacct_ent ifacct_tab[IFACCT_N];
++static u_int		ifacct_hint;
++
++#define	IFLIM_N		32
++struct iflim_ent {
++	uint32_t	addr;		/* network order; 0: free */
++	uint32_t	rate[2];	/* bytes/s: [0] to the device, [1] from */
++	int64_t		tokens[2];	/* bytes */
++	uint64_t	last[2];	/* microseconds of uptime */
++};
++static struct iflim_ent	iflim_tab[IFLIM_N];
++static u_int		iflim_n;	/* entries in use */
++static uint64_t		iflim_ndrops;
++
++/* true: over its speed, drop the packet */
++static bool
++iflim_over(struct mbuf *m, struct ifnet *ifp, int dir)
++{
++	struct iflim_ent *e;
++	struct sockaddr_in sin;
++	struct timeval tv;
++	struct ip *ip;
++	uint64_t now, burst;
++	uint32_t a;
++	u_int i, d;
++
++	if (iflim_n == 0 || (strcmp(ifp->if_xname, "bcmeth0") != 0 &&
++	    strcmp(ifp->if_xname, "lan1") != 0) ||
++	    m->m_len < (int)sizeof(*ip))
++		return false;
++	ip = mtod(m, struct ip *);
++	a = dir == PFIL_IN ? ip->ip_src.s_addr : ip->ip_dst.s_addr;
++	for (i = 0, e = iflim_tab; i < IFLIM_N; i++, e++)
++		if (e->addr == a)
++			break;
++	if (i == IFLIM_N)
++		return false;
++	d = dir == PFIL_IN ? 1 : 0;
++	if (e->rate[d] == 0)
++		return false;
++	/* the router's own traffic with the device: dashboard, DNS */
++	sockaddr_in_init(&sin, dir == PFIL_IN ? &ip->ip_dst : &ip->ip_src, 0);
++	if (ifa_ifwithaddr(sintosa(&sin)) != NULL)
++		return false;
++
++	getmicrouptime(&tv);
++	now = (uint64_t)tv.tv_sec * 1000000 + tv.tv_usec;
++	/* room for a quarter of a second, and for a few full packets */
++	burst = MAX(e->rate[d] / 4, 6000);
++	e->tokens[d] += (int64_t)(MIN(now - e->last[d], 1000000) *
++	    e->rate[d] / 1000000);
++	e->last[d] = now;
++	if (e->tokens[d] > (int64_t)burst)
++		e->tokens[d] = burst;
++	if (e->tokens[d] < m->m_pkthdr.len) {
++		iflim_ndrops++;
++		return true;
++	}
++	e->tokens[d] -= m->m_pkthdr.len;
++	return false;
++}
++
++static void
++ifacct_count(struct mbuf *m, struct ifnet *ifp, int dir)
++{
++	struct ifacct_ent *e, *old;
++	struct sockaddr_in sin;
++	struct ip *ip;
++	uint32_t a;
++	u_int i;
++
++	if ((strcmp(ifp->if_xname, "bcmeth0") != 0 &&
++	    strcmp(ifp->if_xname, "lan1") != 0) ||
++	    m->m_len < (int)sizeof(*ip))
++		return;
++	ip = mtod(m, struct ip *);
++	a = dir == PFIL_IN ? ip->ip_src.s_addr : ip->ip_dst.s_addr;
++	if (a == 0 || a == INADDR_BROADCAST || IN_MULTICAST(a))
++		return;
++	e = &ifacct_tab[ifacct_hint];
++	if (e->addr != a) {
++		old = NULL;
++		for (i = 0, e = ifacct_tab; i < IFACCT_N; i++, e++) {
++			if (e->addr == a)
++				break;
++			if (old == NULL || (old->addr != 0 &&
++			    (e->addr == 0 || e->last < old->last)))
++				old = e;
++		}
++		if (i == IFACCT_N) {
++			/*
++			 * New entries only for devices that sent something
++			 * themselves: not the router's own addresses, not
++			 * what a scan from here sends to empty addresses.
++			 */
++			struct in_addr ia = { .s_addr = a };
++
++			if (dir != PFIL_IN)
++				return;
++
++			sockaddr_in_init(&sin, &ia, 0);
++			if (in_broadcast(ia, ifp) ||
++			    ifa_ifwithaddr(sintosa(&sin)) != NULL)
++				return;
++			e = old;
++			e->addr = a;
++			e->rx = e->tx = 0;
++		}
++		ifacct_hint = e - ifacct_tab;
++	}
++	e->last = (uint32_t)time_uptime;
++	if (dir == PFIL_IN)
++		e->tx += m->m_pkthdr.len;
++	else
++		e->rx += m->m_pkthdr.len;
++}
++
++static int
++ifacct_out_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
++{
++	if (*mp == NULL)
++		return 0;
++	if (iflim_over(*mp, ifp, PFIL_OUT)) {
++		m_freem(*mp);
++		*mp = NULL;
++		return 0;
++	}
++	ifacct_count(*mp, ifp, PFIL_OUT);
++	return 0;
++}
++
++static int
++ifgw_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
++{
++	struct mbuf *m = *mp;
++	struct sockaddr_in sin;
++	struct ifnet *ofp;
++	struct ip *ip;
++
++	if (iflim_over(m, ifp, PFIL_IN)) {
++		m_freem(m);
++		*mp = NULL;
++		return 0;
++	}
++	ifacct_count(m, ifp, PFIL_IN);
++	if (ifgw_gw.s_addr == 0 || strcmp(ifp->if_xname, ifgw_in) != 0 ||
++	    m->m_len < (int)sizeof(*ip))
++		return 0;
++	ip = mtod(m, struct ip *);
++	/* for the router itself, or not to be forwarded at all */
++	if (IN_MULTICAST(ip->ip_dst.s_addr) ||
++	    ip->ip_dst.s_addr == INADDR_BROADCAST ||
++	    in_broadcast(ip->ip_dst, ifp))
++		return 0;
++	sockaddr_in_init(&sin, &ip->ip_dst, 0);
++	if (ifa_ifwithaddr(sintosa(&sin)) != NULL)
++		return 0;
++	/* ip_forward() answers a packet at the end of its life */
++	if (ip->ip_ttl <= IPTTLDEC)
++		return 0;
++
++	if ((ofp = ifunit(ifgw_out)) == NULL ||
++	    (ofp->if_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING) ||
++	    (u_int)m->m_pkthdr.len > ofp->if_mtu) {
++		/* never fall back to the other connection */
++		ifgw_ndrops++;
++		m_freem(m);
++		*mp = NULL;
++		return 0;
++	}
++
++	ip->ip_ttl -= IPTTLDEC;
++	if (ip->ip_sum >= (uint16_t)~htons(IPTTLDEC << 8))
++		ip->ip_sum -= (uint16_t)~htons(IPTTLDEC << 8);
++	else
++		ip->ip_sum += htons(IPTTLDEC << 8);
++	m->m_pkthdr.csum_flags = 0;
++
++	/* the output filters of that interface: NAT */
++	*mp = NULL;
++	if (pfil_run_hooks(inet_pfil_hook, &m, ofp, PFIL_OUT) != 0 ||
++	    m == NULL) {
++		ifgw_ndrops++;
++		return 0;
++	}
++	sockaddr_in_init(&sin, &ifgw_gw, 0);
++	ifgw_npkts++;
++	(void)ip_if_output(ofp, m, sintosa(&sin), NULL);
++	return 0;
++}
++
++/* the pfil head does not exist yet when the sysctl tree is set up */
++static int
++ifgw_attach(void)
++{
++	int error;
++
++	if (ifgw_hooked)
++		return 0;
++	error = pfil_add_hook(ifgw_hook, NULL, PFIL_IN, inet_pfil_hook);
++	if (error)
++		return error;
++	error = pfil_add_hook(ifacct_out_hook, NULL, PFIL_OUT, inet_pfil_hook);
++	if (error) {
++		pfil_remove_hook(ifgw_hook, NULL, PFIL_IN, inet_pfil_hook);
++		return error;
++	}
++	ifgw_hooked = true;
++	return 0;
++}
++
++static int
++ifgw_sysctl_acct(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	int error;
++
++	if ((error = ifgw_attach()) != 0)
++		return error;
++	node.sysctl_data = ifacct_tab;
++	node.sysctl_size = sizeof(ifacct_tab);
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++/* "address down up" in kbit/s, or "clear"; reads back the last one set */
++static int
++ifgw_sysctl_limit(SYSCTLFN_ARGS)
++{
++	static char last[48];
++	struct sysctlnode node = *rnode;
++	struct iflim_ent *e, *fr = NULL;
++	struct in_addr a;
++	struct timeval tv;
++	char buf[48], *p, *q;
++	unsigned long down, up;
++	int error;
++	u_int i;
++
++	strlcpy(buf, last, sizeof(buf));
++	node.sysctl_data = buf;
++	node.sysctl_size = sizeof(buf);
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	buf[sizeof(buf) - 1] = '\0';
++	if ((error = ifgw_attach()) != 0)
++		return error;
++	if (strcmp(buf, "clear") == 0) {
++		memset(iflim_tab, 0, sizeof(iflim_tab));
++		iflim_n = 0;
++		last[0] = '\0';
++		return 0;
++	}
++	if ((p = strchr(buf, ' ')) == NULL)
++		return EINVAL;
++	*p++ = '\0';
++	if (inet_aton(buf, &a) != 1 || a.s_addr == 0)
++		return EINVAL;
++	down = strtoul(p, &q, 10);
++	if (q == p || *q != ' ')
++		return EINVAL;
++	p = q + 1;
++	up = strtoul(p, &q, 10);
++	if (q == p || *q != '\0' || down > 1000000 || up > 1000000)
++		return EINVAL;
++
++	for (i = 0, e = iflim_tab; i < IFLIM_N; i++, e++) {
++		if (e->addr == a.s_addr)
++			break;
++		if (e->addr == 0 && fr == NULL)
++			fr = e;
++	}
++	if (i == IFLIM_N) {
++		if (down == 0 && up == 0)
++			return 0;
++		if ((e = fr) == NULL)
++			return ENOSPC;
++		iflim_n++;
++	} else if (down == 0 && up == 0) {
++		memset(e, 0, sizeof(*e));
++		iflim_n--;
++		return 0;
++	}
++	getmicrouptime(&tv);
++	e->rate[0] = down * 125;	/* kbit/s to bytes/s */
++	e->rate[1] = up * 125;
++	e->tokens[0] = e->tokens[1] = 0;
++	e->last[0] = e->last[1] = (uint64_t)tv.tv_sec * 1000000 + tv.tv_usec;
++	e->addr = a.s_addr;
++	snprintf(last, sizeof(last), "%s %lu %lu", buf, down, up);
++	return 0;
++}
++
++static int
++ifgw_sysctl_gw(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct in_addr a;
++	char buf[16];
++	int error;
++
++	snprintf(buf, sizeof(buf), "%u.%u.%u.%u",
++	    (ntohl(ifgw_gw.s_addr) >> 24) & 0xff,
++	    (ntohl(ifgw_gw.s_addr) >> 16) & 0xff,
++	    (ntohl(ifgw_gw.s_addr) >> 8) & 0xff, ntohl(ifgw_gw.s_addr) & 0xff);
++	node.sysctl_data = buf;
++	node.sysctl_size = sizeof(buf);
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	buf[sizeof(buf) - 1] = '\0';
++	if (inet_aton(buf, &a) != 1)
++		return EINVAL;
++	if ((error = ifgw_attach()) != 0)
++		return error;
++	ifgw_gw = a;
++	return 0;
++}
++
++SYSCTL_SETUP(sysctl_ifgw_setup, "sysctl hw.ifgw subtree setup")
++{
++	const struct sysctlnode *node;
++
++	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "ifgw",
++	    SYSCTL_DESCR("gateway by incoming interface"), NULL, 0, NULL, 0,
++	    CTL_HW, CTL_CREATE, CTL_EOL) != 0)
++		return;
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_STRING, "in", SYSCTL_DESCR("incoming interface"),
++	    NULL, 0, ifgw_in, sizeof(ifgw_in), CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_STRING, "out", SYSCTL_DESCR("outgoing interface"),
++	    NULL, 0, ifgw_out, sizeof(ifgw_out), CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_STRING, "gateway",
++	    SYSCTL_DESCR("next hop (0.0.0.0: off)"),
++	    ifgw_sysctl_gw, 0, NULL, 16, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
++	    CTLTYPE_QUAD, "packets", SYSCTL_DESCR("packets sent on"),
++	    NULL, 0, &ifgw_npkts, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
++	    CTLTYPE_QUAD, "drops", SYSCTL_DESCR("packets dropped"),
++	    NULL, 0, &ifgw_ndrops, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_STRING, "limit",
++	    SYSCTL_DESCR("speed of a device: address down up (kbit/s)"),
++	    ifgw_sysctl_limit, 0, NULL, 48, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
++	    CTLTYPE_QUAD, "limit_drops",
++	    SYSCTL_DESCR("packets dropped by the speed limits"),
++	    NULL, 0, &iflim_ndrops, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
++	    CTLTYPE_STRUCT, "acct", SYSCTL_DESCR("bytes per LAN device"),
++	    ifgw_sysctl_acct, 0, NULL, sizeof(ifacct_tab),
++	    CTL_CREATE, CTL_EOL);
++}
+diff --git a/sys/arch/evbmips/bcm63381/machdep.c b/sys/arch/evbmips/bcm63381/machdep.c
+new file mode 100644
+index 000000000..6eb947301
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/machdep.c
+@@ -0,0 +1,467 @@
++/*	$NetBSD$	*/
++
++/*
++ * Machine-dependent startup for Broadcom BCM63381 boards
++ * (ZTE / OTE Speedport Entry 2i).
++ *
++ * The kernel is started by a loader module from the vendor Linux: the
++ * second hardware thread (TP1) has been parked outside the kernel's memory
++ * with interrupts off, the image has been copied to its link address and
++ * entered on TP0 with interrupts off.  Nothing is passed in registers.
++ */
++
++#include <sys/sysctl.h>
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include "opt_ddb.h"
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/boot_flag.h>
++#include <sys/bus.h>
++#include <sys/cpu.h>
++#include <sys/device.h>
++#include <sys/kcore.h>
++#include <sys/kernel.h>
++#include <sys/ksyms.h>
++#include <sys/mount.h>
++#include <sys/reboot.h>
++
++#include <uvm/uvm_extern.h>
++
++#include <dev/cons.h>
++
++#if defined(DDB)
++#include <mips/db_machdep.h>
++#include <ddb/db_extern.h>
++#endif
++
++#include <mips/cache.h>
++#include <mips/locore.h>
++#include <mips/cpuregs.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++struct vm_map *phys_map = NULL;
++
++struct bcm63381_config bcm63381_configuration;
++
++int mem_cluster_cnt;
++phys_ram_seg_t mem_clusters[VM_PHYSSEG_MAX];
++
++void	mach_init(u_long, u_long, u_long, u_long);
++
++static void
++early_cnputc(dev_t dev, int c)
++{
++
++	if (c == '\n')
++		bcmuart_early_putc('\r');
++	bcmuart_early_putc(c);
++}
++
++static struct consdev early_console = {
++	.cn_putc = early_cnputc,
++	.cn_dev = makedev(0, 0),
++	.cn_pri = CN_DEAD
++};
++
++static void
++bcm63381_timers_init(void)
++{
++	struct cpu_info * const ci = curcpu();
++	uint32_t cntfreq;
++
++	ci->ci_cpu_freq = BCM63381_CPU_FREQ;
++	cntfreq = ci->ci_cpu_freq;
++	/* CP0 Count increments every other clock (vendor: cpu speed / 2). */
++	if (mips_options.mips_cpu_flags & CPU_MIPS_DOUBLE_COUNT)
++		cntfreq /= 2;
++	ci->ci_cctr_freq = cntfreq;
++	ci->ci_cycles_per_hz = (cntfreq + hz / 2) / hz;
++	ci->ci_divisor_delay = (cntfreq + 500000) / 1000000;
++}
++
++
++/*
++ * hw.bcm63381.addr / hw.bcm63381.val: read or write one 32-bit SoC
++ * register (offset from 0x10000000), for bring-up from the console.
++ */
++static int bcm63381_dbg_addr;
++
++static int
++bcm63381_sysctl_val(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	const u_int off = (u_int)bcm63381_dbg_addr & 0x00fffffc;
++	int v, error;
++
++	v = (newp == NULL) ? (int)BCM63381_REG(off) : 0;
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	BCM63381_REG(off) = (uint32_t)v;
++	return 0;
++}
++
++SYSCTL_SETUP(sysctl_bcm63381_setup, "sysctl hw.bcm63381 subtree setup")
++{
++	const struct sysctlnode *node;
++
++	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "bcm63381",
++	    NULL, NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
++		return;
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
++	    "addr", NULL, NULL, 0, &bcm63381_dbg_addr, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL,
++	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT,
++	    "val", NULL, bcm63381_sysctl_val, 0, NULL, 0, CTL_CREATE, CTL_EOL);
++}
++
++/*
++ * Power domains.  The PMC (a small controller with its own firmware) owns
++ * the power bus; the host asks it through message queue 0 and reads the
++ * answer from queue 1 (Broadcom pmc_drv.c, DQM mode).  The vendor Linux
++ * powers the switch and the PCIe core up; CFE leaves both off, and a
++ * register access to a block without power is a bus error.
++ */
++#define	PMC_GPTMR2_CTL		0x002010b4
++#define	PMC_DQM_NOTEMPTY	0x00201820
++#define	 PMC_DQM_REPLY		0x00000002
++#define	PMC_DQM_REQ(w)		(0x00201c00 + 4 * (w))
++#define	PMC_DQM_RPL(w)		(0x00201c10 + 4 * (w))
++#define	PMC_CMD_READ_BPCM	11
++#define	PMC_CMD_POWER_DEV	22
++#define	BPCM_ZONE0_CONTROL	16		/* word offset */
++#define	 BPCM_ZONE_PWR_ON_STATE	0x04000000
++
++static int
++bcm63381_pmc_cmd(u_int cmd, u_int dev, uint32_t p0, uint32_t p1,
++    uint32_t *rp)
++{
++	static u_int msgid = 1;
++	uint32_t w0;
++	int i;
++
++	/* drop a stale answer */
++	if (BCM63381_REG(PMC_DQM_NOTEMPTY) & PMC_DQM_REPLY)
++		for (i = 0; i < 4; i++)
++			(void)BCM63381_REG(PMC_DQM_RPL(i));
++
++	BCM63381_REG(PMC_DQM_REQ(0)) = (msgid << 16) | cmd;
++	BCM63381_REG(PMC_DQM_REQ(1)) = dev << 10;
++	BCM63381_REG(PMC_DQM_REQ(2)) = p0;
++	BCM63381_REG(PMC_DQM_REQ(3)) = p1;
++	for (i = 0; i < 20000; i++) {
++		if (BCM63381_REG(PMC_DQM_NOTEMPTY) & PMC_DQM_REPLY)
++			break;
++		delay(10);
++	}
++	if (i == 20000)
++		return 256;			/* no answer */
++	w0 = BCM63381_REG(PMC_DQM_RPL(0));
++	(void)BCM63381_REG(PMC_DQM_RPL(1));
++	if (rp != NULL)
++		*rp = BCM63381_REG(PMC_DQM_RPL(2));
++	else
++		(void)BCM63381_REG(PMC_DQM_RPL(2));
++	(void)BCM63381_REG(PMC_DQM_RPL(3));
++	i = (((w0 >> 16) & 0xff) == msgid) ? (int)((w0 >> 8) & 0xff) : 257;
++	msgid = (msgid + 1) & 0xff;
++	return i;
++}
++
++/* Returns 0 when the device has power afterwards. */
++int	bcm63381_power_on(u_int, const char *);
++
++int
++bcm63381_power_on(u_int dev, const char *name)
++{
++	uint32_t before = 0, after = 0;
++	int e;
++
++	e = bcm63381_pmc_cmd(PMC_CMD_READ_BPCM, dev, BPCM_ZONE0_CONTROL, 0,
++	    &before);
++	if (e == 0 && (before & BPCM_ZONE_PWR_ON_STATE) != 0)
++		return 0;
++	if (e == 0)
++		e = bcm63381_pmc_cmd(PMC_CMD_POWER_DEV, dev, 0x01000001, 0,
++		    NULL);
++	if (e == 0) {
++		delay(10000);
++		e = bcm63381_pmc_cmd(PMC_CMD_READ_BPCM, dev,
++		    BPCM_ZONE0_CONTROL, 0, &after);
++	}
++	printf("BCM63381: %s power was off (%08x), now %08x%s\n", name,
++	    before, after,
++	    (e == 0 && (after & BPCM_ZONE_PWR_ON_STATE)) ? "" : ": FAILED");
++	if (e != 0)
++		printf("BCM63381: PMC error %d\n", e);
++	return (e == 0 && (after & BPCM_ZONE_PWR_ON_STATE)) ? 0 : 1;
++}
++
++void
++mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
++{
++	struct bcm63381_config *bcp = &bcm63381_configuration;
++	vaddr_t kernend;
++	extern char edata[], end[];
++
++	/* The vendor system may leave the watchdog running. */
++	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
++	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
++
++	/* No peripheral may interrupt either thread until asked to. */
++	BCM63381_REG(BCM63381_IRQ_MASK_HI(0)) = 0;
++	BCM63381_REG(BCM63381_IRQ_MASK_LO(0)) = 0;
++	BCM63381_REG(BCM63381_IRQ_MASK_HI(1)) = 0;
++	BCM63381_REG(BCM63381_IRQ_MASK_LO(1)) = 0;
++	BCM63381_REG(BCM63381_EXTIRQ_MASK_HI(0)) = 0;
++	BCM63381_REG(BCM63381_EXTIRQ_MASK_LO(0)) = 0;
++	BCM63381_REG(BCM63381_EXTIRQ_MASK_HI(1)) = 0;
++	BCM63381_REG(BCM63381_EXTIRQ_MASK_LO(1)) = 0;
++
++	kernend = mips_round_page(end);
++	memset(edata, 0, kernend - (vaddr_t)edata);
++
++	cn_tab = &early_console;
++	printf("\nNetBSD/evbmips on BCM63381: mach_init\n");
++
++	cpu_setmodel("ZTE Speedport Entry 2i (Broadcom BCM63381)");
++
++	/* Exception vectors, cache and CPU-specific function vectors. */
++	mips_vector_init(NULL, false);
++
++	bcm63381_timers_init();
++
++	/*
++	 * On BMIPS4350 the Cause SW0/SW1 bits are the two threads' IPIs.
++	 * With the routing both CFE and the vendor Linux leave (cmt_intr
++	 * 0x10008001) SW1 is the one this thread raises on itself and SW0
++	 * interrupts the other thread, TP1.  Never raise SW0 here: after
++	 * CFE, TP1 still sleeps in CFE's wait loop and an interrupt sends
++	 * it through the vector at 0x80000000, which is ours by now; it
++	 * then runs wild and the system freezes a moment later (it did,
++	 * in uvm_init, when this code probed SW0).  Probe SW1 only.
++	 */
++	{
++		const uint32_t c = mips_cp0_cause_read() & ~MIPS_SOFT_INT_MASK;
++		uint32_t r1;
++
++		mips_cp0_cause_write(c | MIPS_SOFT_INT_MASK_1);
++		r1 = mips_cp0_cause_read();
++		mips_cp0_cause_write(c);
++		if ((r1 & MIPS_SOFT_INT_MASK_1) != 0)
++			mips_softint_bit = MIPS_SOFT_INT_MASK_1;
++		printf("BCM63381: Cause SW1 -> %08x: softints on SW%d\n",
++		    r1, mips_softint_bit == MIPS_SOFT_INT_MASK_1);
++	}
++
++	/* CFE leaves these without power; see bcm63381_power_on(). */
++	(void)bcm63381_power_on(0x109, "switch");
++	(void)bcm63381_power_on(0x002, "PCIe");
++
++	uvm_md_init();
++
++	bcm63381_bus_mem_init(&bcp->bc_memt, bcp);
++	bcm63381_pcie_bus_mem_init(&bcp->bc_pcimemt, bcp);
++	bcm63381_dma_init(bcp);
++
++	bcmuart_cnattach(BCM63381_UART0_BASE);
++
++	boothowto = RB_AUTOBOOT;
++#ifdef BCM63381_BOOT_SINGLE
++	boothowto |= RB_SINGLE;
++#endif
++
++	/*
++	 * Usable RAM as seen by the vendor Linux; the tail above it is
++	 * the DSL reservation, where the loader parks TP1.  Page 0 holds
++	 * the exception vectors.
++	 */
++	physmem = btoc(BCM63381_RAM_USABLE);
++	mem_clusters[0].start = PAGE_SIZE;
++	/* the last usable page holds the loader's TP1 park loop */
++	mem_clusters[0].size = BCM63381_TP1_PARK_PA - PAGE_SIZE;
++	mem_cluster_cnt = 1;
++
++	mips_page_physload(MIPS_KSEG0_START, kernend,
++	    mem_clusters, mem_cluster_cnt, NULL, 0);
++
++	mips_init_msgbuf();
++	pmap_bootstrap();
++	mips_init_lwp0_uarea();
++
++	printf("BCM63381: %lu MHz CPU, CP0 count %lu Hz, %lu KB RAM\n",
++	    (u_long)curcpu()->ci_cpu_freq / 1000000,
++	    (u_long)curcpu()->ci_cctr_freq,
++	    (u_long)ctob(physmem) / 1024);
++
++#ifdef DDB
++	if (boothowto & RB_KDB)
++		Debugger();
++#endif
++}
++
++void
++consinit(void)
++{
++
++	/* done in mach_init() */
++}
++
++void
++cpu_startup(void)
++{
++
++	cpu_startup_common();
++	bcm63381_configuration.bc_mallocsafe = 1;
++}
++
++void
++cpu_reboot(int howto, char *bootstr)
++{
++	static int waittime = -1;
++
++	savectx(curpcb);
++
++	if (boothowto & RB_HALT)
++		howto |= RB_HALT;
++	boothowto = howto;
++
++	if (cold) {
++		boothowto |= RB_HALT;
++		goto haltsys;
++	}
++
++	if ((boothowto & RB_NOSYNC) == 0 && waittime < 0) {
++		waittime = 0;
++		vfs_shutdown();
++	}
++
++	splhigh();
++
++	if (boothowto & RB_DUMP)
++		dumpsys();
++
++haltsys:
++	doshutdownhooks();
++
++	if (boothowto & RB_HALT) {
++		printf("\nThe operating system has halted.\n");
++		printf("Please press any key to reboot.\n\n");
++		cnpollc(1);
++		cngetc();
++		cnpollc(0);
++	}
++
++	printf("resetting...\n\n");
++	delay(100000);
++
++	BCM63381_REG(BCM63381_SOFTRST) = BCM63381_SOFTRST_RESET;
++
++	for (;;)
++		continue;
++	/* NOTREACHED */
++}
++
++/*
++ * See BOOTMARK in kern/init_main.c.  While the step marked 'j' (uvm_init)
++ * runs, the CP0 timer interrupt is on by itself: if the step hangs, the
++ * interrupted PC is printed once a second (cpu_intr() calls bootmark_pc).
++ */
++void	bootmark(int);
++void	bootmark_pc(vaddr_t, uint32_t);
++int	bootmark_armed;
++static uint32_t bootmark_sr;
++static volatile int bootmark_nsample;
++
++static void
++bootmark_putc(int c)
++{
++	volatile uint32_t *mctl = (volatile uint32_t *)0xb0000288;
++	volatile uint32_t *fifo = (volatile uint32_t *)0xb0000294;
++
++	while (((*mctl >> 24) & 0x1f) >= 14)
++		continue;
++	*fifo = (uint32_t)c;
++}
++
++static void
++bootmark_hex(uint32_t v)
++{
++	int i;
++
++	for (i = 28; i >= 0; i -= 4)
++		bootmark_putc("0123456789abcdef"[(v >> i) & 15]);
++}
++
++void
++bootmark_pc(vaddr_t pc, uint32_t status)
++{
++
++	bootmark_putc('\r'); bootmark_putc('\n');
++	bootmark_putc('P'); bootmark_putc('C'); bootmark_putc('=');
++	bootmark_hex((uint32_t)pc);
++	bootmark_putc(' ');
++	bootmark_hex(status);
++	bootmark_putc(' ');
++	bootmark_hex(mips_cp0_cause_read());
++	mips3_cp0_compare_write(mips3_cp0_count_read() + 150000000);
++	bootmark_nsample++;
++}
++
++/* A mark with a value, only while the sampler is armed; at most 60. */
++void	bootmark_val(int, uint32_t);
++static int bootmark_nval;
++
++void
++bootmark_val(int c, uint32_t v)
++{
++
++	if (!bootmark_armed || bootmark_nval >= 60)
++		return;
++	bootmark_nval++;
++	bootmark_putc(c);
++	bootmark_hex(v);
++	bootmark_putc(' ');
++}
++
++void
++bootmark(int c)
++{
++
++	bootmark_putc(c);
++	if (c == 'j') {
++		bootmark_sr = mips_cp0_status_read();
++		mips3_cp0_compare_write(mips3_cp0_count_read() + 150000000);
++		bootmark_armed = 1;
++		/*
++		 * The IPL is IPL_HIGH this early and splhigh() in the
++		 * interrupt entry would then leave the timer unmasked
++		 * with EXL clear: say IPL_SCHED so that it masks.
++		 */
++		curcpu()->ci_cpl = IPL_SCHED;
++		mips_cp0_status_write(bootmark_sr | MIPS_SR_INT_IE |
++		    MIPS_INT_MASK_5);
++		/* Prove that the sampler works: wait for its first line. */
++		{
++			uint32_t t0 = mips3_cp0_count_read();
++
++			while (bootmark_nsample == 0 &&
++			    mips3_cp0_count_read() - t0 < 450000000)
++				continue;
++		}
++		bootmark_putc(bootmark_nsample ? '+' : '-');
++	} else if (c == 'k') {
++		mips_cp0_status_write(bootmark_sr);
++		bootmark_armed = 0;
++		curcpu()->ci_cpl = IPL_HIGH;
++		bootmark_putc('<');
++		bootmark_hex(bootmark_sr);
++		bootmark_putc('>');
++	}
++}
+diff --git a/sys/arch/evbmips/bcm63381/mainbus.c b/sys/arch/evbmips/bcm63381/mainbus.c
+new file mode 100644
+index 000000000..2e621964a
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/mainbus.c
+@@ -0,0 +1,90 @@
++/*	$NetBSD$	*/
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/device.h>
++#include <sys/bus.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++#include <evbmips/bcm63381/bcm63381var.h>
++
++static int	mainbus_match(device_t, cfdata_t, void *);
++static void	mainbus_attach(device_t, device_t, void *);
++static int	mainbus_print(void *, const char *);
++static int	mainbus_submatch(device_t, cfdata_t, const int *, void *);
++
++CFATTACH_DECL_NEW(mainbus, 0, mainbus_match, mainbus_attach, NULL, NULL);
++
++static int	mainbus_found;
++
++static const struct mainbusdev {
++	const char *md_name;
++	paddr_t md_addr;
++	int md_irq;
++} mainbusdevs[] = {
++	{ "cpu",	0,			-1			},
++	{ "bcmuart",	BCM63381_UART0_BASE,	BCM63381_IRQ_UART0	},
++	{ "bcmeth",	0x10088000,		15			},
++	{ "bcmnand",	0x10001000,		-1			},
++	{ "bcmpcie",	BCM63381_PCIE_BASE,	BCM63381_IRQ_PCIE	},
++	{ NULL,		0,			-1			}
++};
++
++static int
++mainbus_match(device_t parent, cfdata_t match, void *aux)
++{
++
++	return mainbus_found ? 0 : 1;
++}
++
++static void
++mainbus_attach(device_t parent, device_t self, void *aux)
++{
++	struct bcm63381_config *bcp = &bcm63381_configuration;
++	struct mainbus_attach_args maa;
++	const struct mainbusdev *md;
++
++	mainbus_found = 1;
++	aprint_normal("\n");
++
++	for (md = mainbusdevs; md->md_name != NULL; md++) {
++		maa.ma_name = md->md_name;
++		maa.ma_addr = md->md_addr;
++		maa.ma_irq = md->md_irq;
++		maa.ma_iot = &bcp->bc_memt;
++		maa.ma_dmat = &bcp->bc_dmat;
++		config_found(self, &maa, mainbus_print,
++		    CFARGS(.submatch = mainbus_submatch));
++	}
++}
++
++/*
++ * Each table entry is for the driver of that name only (the generic
++ * evbmips cpu_match() accepts anything).
++ */
++static int
++mainbus_submatch(device_t parent, cfdata_t cf, const int *ldesc, void *aux)
++{
++	struct mainbus_attach_args * const maa = aux;
++
++	if (strcmp(maa->ma_name, cf->cf_name) != 0)
++		return 0;
++	return config_match(parent, cf, aux);
++}
++
++static int
++mainbus_print(void *aux, const char *pnp)
++{
++	struct mainbus_attach_args *maa = aux;
++
++	if (pnp != NULL)
++		aprint_normal("%s at %s", maa->ma_name, pnp);
++	if (maa->ma_addr != 0)
++		aprint_normal(" addr 0x%" PRIxPADDR, maa->ma_addr);
++	if (maa->ma_irq >= 0)
++		aprint_normal(" irq %d", maa->ma_irq + 8);
++	return UNCONF;
++}
+diff --git a/sys/arch/evbmips/conf/BCM63381 b/sys/arch/evbmips/conf/BCM63381
+new file mode 100644
+index 000000000..aaf7cd0cf
+--- /dev/null
++++ b/sys/arch/evbmips/conf/BCM63381
+@@ -0,0 +1,58 @@
++# $NetBSD$
++#
++# BCM63381 -- Broadcom BCM63381 ADSL routers (ZTE / OTE Speedport Entry 2i).
++# First-light configuration: serial console only, thread 0 only.
++
++include 	"arch/evbmips/conf/std.bcm63381"
++
++#ident 		"BCM63381-$Revision$"
++
++maxusers	8
++
++options 	NOFPU		# BMIPS4350 has no FPU
++options 	FPEMUL		# emulate FPU insn
++
++options 	HZ=100
++options 	MSGBUFSIZE=16384
++
++# Debugging
++options 	DIAGNOSTIC	# extra kernel sanity checking
++options 	DDB		# kernel dynamic debugger
++options 	DDB_HISTORY_SIZE=100
++
++# File systems
++file-system	FFS		# Berkeley Fast Filesystem
++file-system	MFS		# memory-based filesystem
++file-system	KERNFS		# kernel data-structure filesystem
++file-system	PROCFS		# /proc
++file-system	TMPFS		# efficient memory file system
++file-system	PTYFS		# /dev/pts/N support
++
++# Networking
++options 	INET		# Internet protocols
++options 	INET6		# IPV6
++
++config		netbsd		root on ? type ?
++
++mainbus0 	at root
++cpu* 		at mainbus?
++bcmuart*	at mainbus?
++bcmnand0	at mainbus?
++bcmeth*		at mainbus?
++bcmpcie0	at mainbus?
++pci*		at bcmpcie?
++ppb*		at pci? dev ? function ?
++pci*		at ppb?
++bnw*		at pci? dev ? function ?
++
++pseudo-device	loop		# network loopback
++pseudo-device	pty		# pseudo-terminals
++pseudo-device	bpfilter	# packet filter
++pseudo-device	npf		# NAT and firewall
++pseudo-device	bridge		# Wi-Fi and LAN in one network
++pseudo-device	wg		# WireGuard VPN
++pseudo-device	clockctl	# user control of clock subsystem
++pseudo-device	ksyms		# /dev/ksyms
++
++# early boot progress marks on the UART (see kern/init_main.c)
++makeoptions	CPPFLAGS+="-DBOOT_MARKS"
+diff --git a/sys/arch/evbmips/conf/BCM63381_MD b/sys/arch/evbmips/conf/BCM63381_MD
+new file mode 100644
+index 000000000..eb8257713
+--- /dev/null
++++ b/sys/arch/evbmips/conf/BCM63381_MD
+@@ -0,0 +1,22 @@
++# $NetBSD$
++#
++# BCM63381_MD -- BCM63381 kernel with its root file system in a memory
++# disk.  The image built in distrib/evbmips/bcm63381ramdisk is inserted
++# with mdsetimage; MEMORY_DISK_ROOT_SIZE (512-byte blocks) must cover it.
++
++include 	"arch/evbmips/conf/BCM63381"
++
++pseudo-device	md				# memory disk device
++options 	MEMORY_DISK_HOOKS
++options 	MEMORY_DISK_IS_ROOT		# force root on memory disk
++options 	MEMORY_DISK_SERVER=0		# no userspace memory disk
++options 	MEMORY_DISK_ROOT_SIZE=15360	# 7.5 MB, the size of ramdisk.fs
++
++# Print pc, address, cause and registers for every user-mode fault that
++# becomes a signal (sigdebug() in mips/trap.c).  Bring-up aid.
++makeoptions 	CPPFLAGS+="-DTRAP_SIGDEBUG"
++# The sigdebug() printfs use %lx for 32-bit registers; keep them as warnings.
++makeoptions 	CWARNFLAGS+="-Wno-error=format"
++
++# Bring-up: print interrupt/UART state every 5 s (bcm63381_intr.c).
++makeoptions 	CPPFLAGS+="-DBCM63381_IRQDEBUG"
+diff --git a/sys/arch/evbmips/conf/files.bcm63381 b/sys/arch/evbmips/conf/files.bcm63381
+new file mode 100644
+index 000000000..64858f8d4
+--- /dev/null
++++ b/sys/arch/evbmips/conf/files.bcm63381
+@@ -0,0 +1,67 @@
++#	$NetBSD$
++
++file	arch/evbmips/bcm63381/autoconf.c
++file	arch/evbmips/bcm63381/machdep.c
++file	arch/evbmips/bcm63381/bcm63381_bus.c
++file	arch/evbmips/bcm63381/bcm63381_pcimem.c
++file	arch/evbmips/bcm63381/bcm63381_dma.c
++file	arch/evbmips/bcm63381/bcm63381_intr.c
++
++file	arch/evbmips/evbmips/interrupt.c
++
++file	arch/mips/mips/bus_dma.c
++file	arch/mips/mips/mips3_clock.c
++file	arch/mips/mips/mips3_clockintr.c
++
++# System bus
++device	mainbus {}
++attach	mainbus at root
++file	arch/evbmips/bcm63381/mainbus.c		mainbus
++
++device	cpu
++attach	cpu at mainbus
++file	arch/evbmips/evbmips/cpu.c		cpu
++
++# On-chip BCM63xx UART
++device	bcmuart: tty
++attach	bcmuart at mainbus
++file	arch/evbmips/bcm63381/bcmuart.c		bcmuart
++
++# SPI NAND flash behind the HS-SPI controller, read only
++device	bcmnand
++attach	bcmnand at mainbus
++file	arch/evbmips/bcm63381/bcmnand.c		bcmnand
++
++# Integrated switch and its iuDMA
++device	bcmeth: ether, ifnet, arp
++attach	bcmeth at mainbus
++file	arch/evbmips/bcm63381/bcmeth.c		bcmeth
++file	arch/evbmips/bcm63381/ifgw.c		bcmeth & inet
++
++# PCIe root complex (the Wi-Fi chip sits behind it)
++include "dev/i2o/files.i2o"
++include "dev/ata/files.ata"
++include "dev/scsipi/files.scsipi"
++include "dev/usb/files.usb"
++include "dev/bluetooth/files.bluetooth"
++include "dev/pci/files.pci"
++device	bcmpcie: pcibus
++attach	bcmpcie at mainbus
++file	arch/evbmips/bcm63381/bcmpcie.c		bcmpcie
++
++# Broadcom N-PHY wireless (BCM43217) behind bcmpcie
++device	bnw: arp, ifnet, wlan, firmload
++attach	bnw at pci
++file	arch/evbmips/bcm63381/if_bnw.c		bnw
++# N-PHY and 2057 radio code imported from Linux b43 (GPL-2.0)
++makeoptions	bnw	CPPFLAGS+="-I$S/external/gpl2/b43 -I$S/external/gpl2/b43/compat -I$S/external/gpl2/b43/dist"
++file	external/gpl2/b43/b43_glue.c		bnw
++file	external/gpl2/b43/b43_phy_n.c		bnw
++file	external/gpl2/b43/b43_phy_common.c	bnw
++file	external/gpl2/b43/b43_tables_nphy.c	bnw
++file	external/gpl2/b43/b43_radio_2057.c	bnw
++file	external/gpl2/b43/b43_ppr.c		bnw
++file	external/gpl2/b43/b43_cordic.c		bnw
++
++# Memory disk
++file	dev/md_root.c				memory_disk_hooks
+diff --git a/sys/arch/evbmips/conf/majors.evbmips b/sys/arch/evbmips/conf/majors.evbmips
+index f7a6964b7..b23c0f493 100644
+--- a/sys/arch/evbmips/conf/majors.evbmips
++++ b/sys/arch/evbmips/conf/majors.evbmips
+@@ -87,6 +87,8 @@ device-major	athflash	char 99			athflash
+ #device-major	obsolete	char 100 block 19	obsolete (spiflash)
+ 
+ device-major	openfirm	char 101		openfirm
++device-major	bcmuart		char 102		bcmuart
++device-major	bcmnand		char 103		bcmnand
+ 
+ # Majors up to 143 are reserved for machine-dependent drivers.
+ # New machine-independent driver majors are assigned in 
+diff --git a/sys/arch/evbmips/conf/std.bcm63381 b/sys/arch/evbmips/conf/std.bcm63381
+new file mode 100644
+index 000000000..abe6b1a66
+--- /dev/null
++++ b/sys/arch/evbmips/conf/std.bcm63381
+@@ -0,0 +1,24 @@
++# $NetBSD$
++#
++# Standard options for Broadcom BCM63381 boards (BMIPS4350, MIPS32 R1,
++# big-endian).
++
++machine evbmips mips
++include		"conf/std"	# MI standard options
++
++options		MIPS32
++options		EXEC_ELF32	# exec ELF32 binaries
++options		EXEC_SCRIPT	# exec #! scripts
++
++makeoptions	DEFTEXTADDR="0x80010000"
++makeoptions	BOARDTYPE="bcm63381"
++makeoptions	CPUFLAGS="-march=mips32"
++
++include		"arch/evbmips/conf/files.bcm63381"
++
++# CP0 Count/Compare timer on IP7, handled by mips3_clockintr()
++options 	MIPS3_ENABLE_CLOCK_INTR
++
++# BMIPS4350 uses the Cause SW0/SW1 bits as per-thread IPIs; run all soft
++# interrupt levels from the one bit this thread can raise (machdep.c).
++options 	MIPS_SOFTINT_ONE_BIT

@@ -1,0 +1,496 @@
+diff --git a/sys/arch/evbmips/evbmips/interrupt.c b/sys/arch/evbmips/evbmips/interrupt.c
+index c3a154526..d8f681563 100644
+--- a/sys/arch/evbmips/evbmips/interrupt.c
++++ b/sys/arch/evbmips/evbmips/interrupt.c
+@@ -50,6 +50,15 @@ intr_init(void)
+ void
+ cpu_intr(int ppl, vaddr_t pc, uint32_t status)
+ {
++#ifdef BOOT_MARKS
++	extern int bootmark_armed;
++	extern void bootmark_pc(vaddr_t, uint32_t);
++
++	if (__predict_false(bootmark_armed)) {
++		bootmark_pc(pc, status);
++		return;
++	}
++#endif
+ 	struct cpu_info * const ci = curcpu();
+ 	uint32_t pending;
+ 	int ipl;
+@@ -86,6 +95,12 @@ cpu_intr(int ppl, vaddr_t pc, uint32_t status)
+ 			/* call the common MIPS3 clock interrupt handler */
+ 			mips3_clockintr(&cf);
+ 			pending ^= MIPS_INT_MASK_5;
++#ifdef BCM63381_IRQDEBUG
++			{
++				extern void bcm63381_irqdebug_tick(void);
++				bcm63381_irqdebug_tick();
++			}
++#endif
+ 		}
+ #endif
+ 
+diff --git a/sys/arch/mips/include/cpuregs.h b/sys/arch/mips/include/cpuregs.h
+index 4e78cf536..83c930e9c 100644
+--- a/sys/arch/mips/include/cpuregs.h
++++ b/sys/arch/mips/include/cpuregs.h
+@@ -1031,6 +1031,7 @@
+  * CPU processor revision IDs for company ID == 2 (Broadcom)
+  */
+ #define	MIPS_BCM3302	0x90	/* MIPS 4KEc_R2-like?		ISA 32  Rel 2 */
++#define	MIPS_BMIPS43XX	0xa0	/* Broadcom BMIPS4350/4380 (2 TP) ISA 32  Rel 1 */
+ 
+ /*
+  * Alchemy (company ID 3) use the processor ID field to denote the CPU core
+diff --git a/sys/arch/mips/include/locore.h b/sys/arch/mips/include/locore.h
+index fb339e64d..c61d740a6 100644
+--- a/sys/arch/mips/include/locore.h
++++ b/sys/arch/mips/include/locore.h
+@@ -381,6 +381,9 @@ void	mips_emul_sdr(uint32_t, struct trapframe *, uint32_t);
+ 
+ uint32_t mips_cp0_cause_read(void);
+ void	mips_cp0_cause_write(uint32_t);
++#ifdef MIPS_SOFTINT_ONE_BIT
++extern uint32_t mips_softint_bit;	/* Cause SW bit for all softints */
++#endif
+ uint32_t mips_cp0_status_read(void);
+ void	mips_cp0_status_write(uint32_t);
+ 
+diff --git a/sys/arch/mips/mips/bus_space_alignstride_chipdep.c b/sys/arch/mips/mips/bus_space_alignstride_chipdep.c
+index 0ca34ea57..62929f2c8 100644
+--- a/sys/arch/mips/mips/bus_space_alignstride_chipdep.c
++++ b/sys/arch/mips/mips/bus_space_alignstride_chipdep.c
+@@ -408,7 +408,10 @@ __BS(map)(void *v, bus_addr_t addr, bus_size_t size, int flags,
+ 
+ 		s = splhigh();
+ 		while (size != 0) {
+-			pmap_kenter_pa(va, pa, VM_PROT_READ | VM_PROT_WRITE, 0);
++			/* device registers must not go through the cache */
++			pmap_kenter_pa(va, pa, VM_PROT_READ | VM_PROT_WRITE,
++			    (flags & BUS_SPACE_MAP_CACHEABLE) ? 0 :
++			    PMAP_NOCACHE);
+ 			pa += PAGE_SIZE;
+ 			va += PAGE_SIZE;
+ 			size -= PAGE_SIZE;
+diff --git a/sys/arch/mips/mips/mips_machdep.c b/sys/arch/mips/mips/mips_machdep.c
+index 771465ff8..337af58a1 100644
+--- a/sys/arch/mips/mips/mips_machdep.c
++++ b/sys/arch/mips/mips/mips_machdep.c
+@@ -511,6 +511,14 @@ static const struct pridtab cputab[] = {
+ 	{ MIPS_PRID_CID_BROADCOM, MIPS_BCM3302, -1, -1, -1, 0,
+ 	  MIPS32_FLAGS | CPU_MIPS_DOUBLE_COUNT, 0, 0, "BCM3302"	},
+ 
++	/*
++	 * BMIPS4350 (e.g. BCM63381): MIPS32 R1 core with two hardware
++	 * threads sharing the L1 caches.  CP0 Count runs at half the
++	 * pipeline clock.  Only thread 0 is used.
++	 */
++	{ MIPS_PRID_CID_BROADCOM, MIPS_BMIPS43XX, -1, -1, -1, 0,
++	  MIPS32_FLAGS | CPU_MIPS_DOUBLE_COUNT, 0, 0, "BMIPS4350"	},
++
+ 	{ MIPS_PRID_CID_ALCHEMY, MIPS_AU_REV1, -1, MIPS_AU1000, -1, 0,
+ 	  MIPS32_FLAGS | CPU_MIPS_NO_WAIT | CPU_MIPS_I_D_CACHE_COHERENT, 0, 0,
+ 						"Au1000 (Rev 1 core)"	},
+diff --git a/sys/arch/mips/mips/mips_softint.c b/sys/arch/mips/mips/mips_softint.c
+index b7b51962f..7bed4ee40 100644
+--- a/sys/arch/mips/mips/mips_softint.c
++++ b/sys/arch/mips/mips/mips_softint.c
+@@ -65,6 +65,10 @@ softint_init_md(lwp_t *l, u_int si_level, uintptr_t *machdep)
+ 	ci->ci_softlwps[si_level] = l;
+ }
+ 
++#ifdef MIPS_SOFTINT_ONE_BIT
++uint32_t mips_softint_bit = MIPS_SOFT_INT_MASK_0;
++#endif
++
+ void
+ softint_trigger(uintptr_t si)
+ {
+@@ -72,8 +76,21 @@ softint_trigger(uintptr_t si)
+ 	 * Set the appropriate cause bit.  serial & net are 1 bit higher than
+ 	 * clock & bio.  This avoid a branch and is fast.
+ 	 */
++#ifdef MIPS_SOFTINT_ONE_BIT
++	/*
++	 * Cores where one of the Cause SW bits is not the current thread's
++	 * (BMIPS43xx use SW0/SW1 as per-thread IPIs): every level is raised
++	 * on the one bit that works, chosen by the board at boot, and that
++	 * bit's handler runs all levels.  Only the priority between soft
++	 * levels is lost; the board's ipl_sr_map masks both bits from
++	 * IPL_SOFTCLOCK up.
++	 */
++	const uint32_t int_mask = mips_softint_bit;
++	__USE(si);
++#else
+ 	const uint32_t int_mask = MIPS_SOFT_INT_MASK_0
+ 	    << (((SOFTINT_NET_MASK | SOFTINT_SERIAL_MASK) >> si) & 1);
++#endif
+ 
+ 	/*
+ 	 * Use atomic_or since it's faster than splhigh/splx
+@@ -118,6 +135,12 @@ softint_process(uint32_t ipending)
+ 	    "%s: cpu%u (%p): ci_mtx_count (%d) != 0",
+ 	     __func__, cpu_index(ci), ci, ci->ci_mtx_count);
+ 
++#ifdef MIPS_SOFTINT_ONE_BIT
++	if (true) {
++		mask = SOFTINT_MASK_1 | SOFTINT_MASK_0;
++		ipending |= MIPS_SOFT_INT_MASK;
++	} else
++#endif
+ 	if (ipending & MIPS_SOFT_INT_MASK_0) {
+ 		/*
+ 		 * Since we run at splhigh, 
+diff --git a/sys/arch/mips/mips/pmap_machdep.c b/sys/arch/mips/mips/pmap_machdep.c
+index 285b5d966..2fa9c2706 100644
+--- a/sys/arch/mips/mips/pmap_machdep.c
++++ b/sys/arch/mips/mips/pmap_machdep.c
+@@ -716,6 +716,15 @@ pmap_md_page_syncicache(struct vm_page_md *mdpg, const kcpuset_t *onproc)
+ #endif
+ }
+ 
++#ifdef BOOT_MARKS	/* see kern/init_main.c */
++void	bootmark(int);
++void	bootmark_val(int, uint32_t);
++#define	BOOTMARK(c)	bootmark(c)
++#define	BOOTVAL(c, v)	bootmark_val(c, (uint32_t)(v))
++#else
++#define	BOOTMARK(c)	do { } while (0)
++#define	BOOTVAL(c, v)	do { } while (0)
++#endif
+ struct vm_page *
+ pmap_md_alloc_poolpage(int flags)
+ {
+@@ -725,11 +734,16 @@ pmap_md_alloc_poolpage(int flags)
+ 	 * that can be mapped via KSEG0.  On 64bit kernels, all memory
+ 	 * can be mapped via XKPHYS so just use the default freelist.
+ 	 */
++	struct vm_page *pg;
++
++	BOOTMARK('[');
+ 	if (mips_poolpage_vmfreelist != VM_FREELIST_DEFAULT)
+-		return uvm_pagealloc_strat(NULL, 0, NULL, flags,
++		pg = uvm_pagealloc_strat(NULL, 0, NULL, flags,
+ 		    UVM_PGA_STRAT_ONLY, mips_poolpage_vmfreelist);
+-
+-	return uvm_pagealloc(NULL, 0, NULL, flags);
++	else
++		pg = uvm_pagealloc(NULL, 0, NULL, flags);
++	BOOTVAL(']', pg ? VM_PAGE_TO_PHYS(pg) : 0xffffffff);
++	return pg;
+ }
+ 
+ vaddr_t
+@@ -738,6 +752,7 @@ pmap_md_map_poolpage(paddr_t pa, size_t len)
+ 
+ 	struct vm_page * const pg = PHYS_TO_VM_PAGE(pa);
+ 	vaddr_t va = pmap_md_pool_phystov(pa);
++	BOOTVAL('M', pa);
+ 	KASSERT(cold || pg != NULL);
+ 	if (pg != NULL) {
+ 		struct vm_page_md * const mdpg = VM_PAGE_TO_MD(pg);
+diff --git a/sys/kern/init_main.c b/sys/kern/init_main.c
+index ded470676..c887c4df8 100644
+--- a/sys/kern/init_main.c
++++ b/sys/kern/init_main.c
+@@ -236,6 +236,17 @@ extern void *_binary_splash_image_end;
+ #include <sys/boot_duration.h>
+ #endif
+ 
++/*
++ * BOOTMARK: one character straight to the board's UART before each early
++ * step of main(), to see where a boot stops.  Only with -DBOOT_MARKS.
++ */
++#ifdef BOOT_MARKS
++void	bootmark(int);
++#define	BOOTMARK(c)	bootmark(c)
++#else
++#define	BOOTMARK(c)	do { } while (0)
++#endif
++
+ extern time_t rootfstime;
+ 
+ #ifndef curlwp
+@@ -299,49 +310,70 @@ main(void)
+ 	 * Attempt to find console and initialize
+ 	 * in case of early panic or other messages.
+ 	 */
++	BOOTMARK('a');
+ 	consinit();
+ #ifdef CNMAGIC
+ 	cn_set_magic(CNMAGIC);
+ #endif
+ 
++	BOOTMARK('b');
+ 	kernel_lock_init();
++	BOOTMARK('c');
+ 	once_init();
++	BOOTMARK('d');
+ 	todr_init();
+ 
++	BOOTMARK('e');
+ 	mi_cpu_init();
++	BOOTMARK('f');
+ 	kernconfig_lock_init();
++	BOOTMARK('g');
+ 	kthread_sysinit();
+ 
+ 	/* Initialize the device switch tables. */
++	BOOTMARK('h');
+ 	devsw_init();
+ 
+ 	/* Initialize event counters. */
++	BOOTMARK('i');
+ 	evcnt_init();
+ 
++	BOOTMARK('j');
+ 	uvm_init();
++	BOOTMARK('k');
+ 	ubchist_init();
++	BOOTMARK('l');
+ 	kcpuset_sysinit();
+ 
++	BOOTMARK('m');
+ 	prop_kern_init();
+ 
+ #if ((NKSYMS > 0) || (NDDB > 0) || (NMODULAR > 0))
++	BOOTMARK('n');
+ 	ksyms_init();
+ #endif
++	BOOTMARK('o');
+ 	kprintf_init();
+ 
++	BOOTMARK('p');
+ 	percpu_init();
+ 
+ 	/* Initialize radix trees (used by numerous subsystems). */
++	BOOTMARK('q');
+ 	radix_tree_init();
+ 
+ 	/* Passive serialization. */
++	BOOTMARK('r');
+ 	pserialize_init();
+ 
+ 	/* Initialize the extent manager. */
++	BOOTMARK('s');
+ 	extent_init();
+ 
+ 	/* Do machine-dependent initialization. */
++	BOOTMARK('t');
+ 	cpu_startup();
++	BOOTMARK('Z');
+ 
+ 	/* Initialize the sysctl subsystem. */
+ 	sysctl_init();
+diff --git a/sys/uvm/pmap/pmap.c b/sys/uvm/pmap/pmap.c
+index 35e6853c1..d8c802410 100644
+--- a/sys/uvm/pmap/pmap.c
++++ b/sys/uvm/pmap/pmap.c
+@@ -508,6 +508,15 @@ pmap_virtual_space(vaddr_t *vstartp, vaddr_t *vendp)
+ 	*vendp = pmap_limits.virtual_end;
+ }
+ 
++#ifdef BOOT_MARKS	/* see kern/init_main.c */
++void	bootmark(int);
++void	bootmark_val(int, uint32_t);
++#define	BOOTMARK(c)	bootmark(c)
++#define	BOOTVAL(c, v)	bootmark_val(c, (uint32_t)(v))
++#else
++#define	BOOTMARK(c)	do { } while (0)
++#define	BOOTVAL(c, v)	do { } while (0)
++#endif
+ vaddr_t
+ pmap_growkernel(vaddr_t maxkvaddr)
+ {
+@@ -527,9 +536,13 @@ pmap_growkernel(vaddr_t maxkvaddr)
+ 	/*
+ 	 * Reserve PTEs for the new KVA space.
+ 	 */
++	BOOTVAL('g', virtual_end);
++	BOOTVAL('m', maxkvaddr);
+ 	for (; virtual_end < maxkvaddr; virtual_end += NBSEG) {
++		BOOTVAL('r', virtual_end);
+ 		pmap_pte_reserve(pmap_kernel(), virtual_end, 0);
+ 	}
++	BOOTMARK('R');
+ 
+ 	kasan_shadow_map((void *)pmap_curmaxkvaddr,
+ 	    (size_t)(virtual_end - pmap_curmaxkvaddr));
+@@ -1598,6 +1611,8 @@ pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
+ 	struct vm_page_md * const mdpg = (pg ? VM_PAGE_TO_MD(pg) : NULL);
+ 
+ 	UVMHIST_FUNC(__func__);
++	BOOTVAL('k', va);
++	BOOTVAL('=', pa);
+ 	UVMHIST_CALLARGS(pmaphist, "(va=%#jx pa=%#jx prot=%ju, flags=%#jx)",
+ 	    va, pa, prot, flags);
+ 	PMAP_COUNT(kenter_pa);
+diff --git a/sys/uvm/uvm_init.c b/sys/uvm/uvm_init.c
+index 8d6821c37..0bf0fa115 100644
+--- a/sys/uvm/uvm_init.c
++++ b/sys/uvm/uvm_init.c
+@@ -51,6 +51,13 @@ __KERNEL_RCSID(0, "$NetBSD: uvm_init.c,v 1.59 2023/09/23 18:21:12 ad Exp $");
+ #include <uvm/uvm_readahead.h>
+ #include <uvm/uvm_rndsource.h>
+ 
++#ifdef BOOT_MARKS	/* see kern/init_main.c */
++void	bootmark(int);
++#define	BOOTMARK(c)	bootmark(c)
++#else
++#define	BOOTMARK(c)	do { } while (0)
++#endif
++
+ /*
+  * struct uvm: we store most global vars in this structure to make them
+  * easier to spot...
+@@ -110,13 +117,16 @@ uvm_init(void)
+ 	 * is available for general use.
+ 	 */
+ 
++	BOOTMARK('A');
+ 	uvm_page_init(&kvm_start, &kvm_end);
++	BOOTMARK('B');
+ 	uvm_pglistalloc_init();
+ 
+ 	/*
+ 	 * Init the map sub-system.
+ 	 */
+ 
++	BOOTMARK('C');
+ 	uvm_map_init();
+ 
+ 	/*
+@@ -125,14 +135,18 @@ uvm_init(void)
+ 	 * Bootstrap all kernel memory allocators.
+ 	 */
+ 
++	BOOTMARK('D');
+ 	uao_init();
++	BOOTMARK('E');
+ 	uvm_km_bootstrap(kvm_start, kvm_end);
+ 
+ 	/*
+ 	 * Setup uvm_map caches and init the amap.
+ 	 */
+ 
++	BOOTMARK('F');
+ 	uvm_map_init_caches();
++	BOOTMARK('G');
+ 	uvm_amap_init();
+ 
+ 	/*
+@@ -140,6 +154,7 @@ uvm_init(void)
+ 	 * memory for its private use (e.g. pvlists).
+ 	 */
+ 
++	BOOTMARK('H');
+ 	pmap_init();
+ 
+ 	/*
+@@ -147,8 +162,10 @@ uvm_init(void)
+ 	 * After this call the pool/kmem memory allocators can be used.
+ 	 */
+ 
++	BOOTMARK('I');
+ 	uvm_km_init();
+ #ifdef __HAVE_PMAP_PV_TRACK
++	BOOTMARK('J');
+ 	pmap_pv_init();
+ #endif
+ 
+@@ -160,12 +177,14 @@ uvm_init(void)
+ 	 * Init all pagers and the pager_map.
+ 	 */
+ 
++	BOOTMARK('K');
+ 	uvm_pager_init();
+ 
+ 	/*
+ 	 * Initialize the uvm_loan() facility.
+ 	 */
+ 
++	BOOTMARK('L');
+ 	uvm_loan_init();
+ 
+ 	/*
+@@ -177,20 +196,24 @@ uvm_init(void)
+ 	uao_create(VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS,
+ 	    UAO_FLAG_KERNSWAP);
+ 
++	BOOTMARK('M');
+ 	uvmpdpol_reinit();
+ 
+ 	/*
+ 	 * Init anonymous memory systems.
+ 	 */
+ 
++	BOOTMARK('N');
+ 	uvm_anon_init();
+ 
++	BOOTMARK('O');
+ 	uvm_uarea_init();
+ 
+ 	/*
+ 	 * Init readahead mechanism.
+ 	 */
+ 
++	BOOTMARK('P');
+ 	uvm_ra_init();
+ 
+ 	/*
+diff --git a/sys/uvm/uvm_km.c b/sys/uvm/uvm_km.c
+index 4748d6850..0e82aaa58 100644
+--- a/sys/uvm/uvm_km.c
++++ b/sys/uvm/uvm_km.c
+@@ -267,6 +267,15 @@ kmeminit_nkmempages(void)
+  *    "end" is the end.
+  */
+ 
++#ifdef BOOT_MARKS	/* see kern/init_main.c */
++void	bootmark(int);
++void	bootmark_val(int, uint32_t);
++#define	BOOTMARK(c)	bootmark(c)
++#define	BOOTVAL(c, v)	bootmark_val(c, (uint32_t)(v))
++#else
++#define	BOOTMARK(c)	do { } while (0)
++#define	BOOTVAL(c, v)	do { } while (0)
++#endif
+ void
+ uvm_km_bootstrap(vaddr_t start, vaddr_t end)
+ {
+@@ -297,6 +306,7 @@ uvm_km_bootstrap(vaddr_t start, vaddr_t end)
+ 	 * have been allocated kernel space before installing.
+ 	 */
+ 
++	BOOTMARK('1');
+ 	uvm_map_setup(&kernel_map_store, base, end, VM_MAP_PAGEABLE);
+ 	kernel_map_store.pmap = pmap_kernel();
+ 	if (start != base) {
+@@ -342,11 +352,16 @@ uvm_km_bootstrap(vaddr_t start, vaddr_t end)
+ 
+ 	kernel_map = &kernel_map_store;
+ 
++	BOOTMARK('2');
+ 	pool_subsystem_init();
++	BOOTMARK('3');
+ 
+ 	kmem_arena = vmem_init(&kmem_arena_store, "kmem",
+ 	    kmembase, kmemsize, PAGE_SIZE, NULL, NULL, NULL,
+ 	    0, VM_NOSLEEP | VM_BOOTSTRAP, IPL_VM);
++	BOOTMARK('4');
++	BOOTVAL('b', kmembase);
++	BOOTVAL('s', kmemsize);
+ #ifdef PMAP_GROWKERNEL
+ 	/*
+ 	 * kmem_arena VA allocations happen independently of uvm_map.
+@@ -360,7 +375,9 @@ uvm_km_bootstrap(vaddr_t start, vaddr_t end)
+ 	}
+ #endif
+ 
++	BOOTMARK('5');
+ 	vmem_subsystem_init(kmem_arena);
++	BOOTMARK('6');
+ 
+ 	UVMHIST_LOG(maphist, "kmem vmem created (base=%#jx, size=%#jx",
+ 	    kmembase, kmemsize, 0,0);

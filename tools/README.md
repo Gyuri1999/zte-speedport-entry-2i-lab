@@ -1,0 +1,18 @@
+# Tools
+
+Python 3; the serial tools need `pyserial`.
+
+| Tool | |
+|---|---|
+| `boot_netbsd.py` | logs in to the stock firmware and starts NetBSD from RAM |
+| `bench_tftpd.py` | TFTP server for the bench network |
+| `serial_term.py`, `sercmd.py` | serial console with a log; type one command and print the answer |
+| `serial_capture.py` | read-only serial capture |
+| `return_to_stock.py` | types `stock` at the first stage's prompt ([recovery](../docs/recovery.md)) |
+| `dashboard_mock.py` | the web interface with sample data, without a router |
+| `wifispeed.py` | speed test served from the PC, for the Wi-Fi |
+| `dhcp_probe.py` | asks for a DHCP lease and shows the answer |
+| `mk_bnw_sprom.py` | builds the Wi-Fi calibration file from your router's dumps |
+| `b43_ucode_dasm.py` | disassembler for the Wi-Fi microcode |
+| `netbsd_mapper*.py` | collect and summarize facts about a router ([lab notes](../docs/lab-notes.md)) |
+| `derive_key_speedport.py`, `decode_backup_interactive.py` | decode your own stock settings backup |

@@ -1,106 +1,164 @@
-# ZTE Speedport Entry 2i lab folder
+# NetBSD on the ZTE / OTE Speedport Entry 2i (Broadcom BCM63381)
 
-This folder collects the artifacts for the user's own OTE-Speedport Entry 2i / ZTE H268N.
+A port of NetBSD 11 to the Speedport Entry 2i, the VDSL router that OTE /
+Cosmote gave to its customers. It runs as a complete home router with its
+own web interface: routing and NAT, Wi-Fi with WPA2, DNS filtering, VPN and
+a set of tools for network technicians.
 
-## Contents
+It is a sister project of [h108n-netbsd](https://github.com/Gyuri1999/h108n-netbsd),
+which does the same for the ZTE ZXHN H108N.
 
-- `backup/original-router-backup.bin` — original config backup exported from this router.
-- `backup/telnet-enabled-restore.bin` — config package generated with the official ZTE Config Utility and accepted by this router.
-- `docs/hardware-map.md` — hardware, flash, firmware-slot and serial-console notes.
-- `docs/netbsd-mapping-checklist.md` — read-only data collection and bring-up plan for a NetBSD port.
-- `docs/multi-router-support.md` — scope, current limits, and roadmap for supporting routers from multiple vendors (including Huawei).
-- `references/tplink-w9970-gpl/` — selected files from TP-Link's official BCM63381 sibling-board GPL source, with archive hash and caveats; not ZTE board source.
-- `logs/serial-boot.txt` — serial capture containing CFE and Linux boot output.
-- `logs/serial-boot-2026-11-30.txt` — second serial capture (two CFE starts; the second boot reaches `login:`).
-- `logs/netbsd-proc-2026-11-30/` — selected read-only runtime metadata collected for NetBSD mapping (no credentials/config database).
-- `logs/kernel-config-3.4.11-rt19.gz` — the running kernel's `/proc/config.gz`, copied from the router over TFTP.
-- `logs/kallsyms-3.4.11-rt19.txt` — the running kernel's `/proc/kallsyms` symbol table, copied the same way.
-- `tools/zte-config-utility/` — upstream ZTE configuration decoder/encoder.
-- `tools/derive_key_speedport.py` — prompt-based helper for deriving this model's config key. It does not store entered values.
-- `tools/serial_capture.py` — standalone read-only serial capture for the Mac (pyserial, 115200 8-N-1). It never writes to the port.
-- `tools/bench_tftpd.py` — tiny TFTP server for the bench LAN (unprivileged port). Files the router uploads land in `<dir>/in/`; files in `<dir>/out/` can be downloaded by the router.
-- `tools/netbsd_mapper.py` — read-only analyzer for this ZTE case; it summarizes the checklist/artifacts and extracts sanitized facts from a text capture.
-- `tools/netbsd_mapper_server.py` — multi-router browser interface, bound only to `127.0.0.1` for local viewing.
-- `router-cases/` — separate router profiles and sanitized finding summaries. `zte-zxhn-h108n-v2-5/` holds repository-reported reference facts at unverified confidence; compare them with the connected unit. Raw captures are not stored here.
-- `tools/decode_backup_interactive.py` — derives the key and decodes the original backup into `sensitive/` without printing the key.
-- `sensitive/` — local-only copies of decrypted config and derived key, plus the router-label photo when available. This folder is excluded from Git.
+![Dashboard](images/ui-dashboard.jpg)
 
-The sensitive files contain Wi-Fi, administrator, WAN and VoIP credentials. They are kept separately from the other artifacts and excluded from Git.
+> **Status:** everything below works when NetBSD is started from the running
+> stock firmware, with nothing written to its flash partitions. Starting
+> NetBSD **from flash** works up to the shell, but the Ethernet switch does
+> not pass traffic yet and the Wi-Fi fix is untested. It is not ready for
+> permanent use. See [docs/status.md](docs/status.md).
 
-## What we found (2026-11-29/30)
+## What it does
 
-Details are in `docs/hardware-map.md`. Short version:
+| | |
+|---|---|
+| **Internet source** | A LAN port as WAN (DHCP, behind any modem or router), or another Wi-Fi network; both at once, chosen per LAN port |
+| **Sharing** | Four switch ports and the built-in radio as a WPA2 access point in one network, DHCP server, NAT and firewall with `npf` |
+| **Web interface** | Live traffic map and graph, traffic per device, settings for everything below. In Greek, password protected, several themes |
+| **Devices** | Names and kind (normal / IoT), fixed addresses, block, speed limit per device |
+| **DNS** | Own forwarder with block lists (60,000 names in 3 MB of memory), a choice of servers, `.lan` names for the devices |
+| **VPN** | WireGuard client for the whole LAN |
+| **Technician tools** | Ping, traceroute, port check, DNS, device sweep, "who gives DHCP", LLDP/CDP, VLAN, Wake-on-LAN, packet capture for Wireshark, port mirroring, one-button check with a report |
+| **Smart home** | Sends its state over MQTT, with Home Assistant discovery |
+| **Settings** | Kept in flash, in an area no stock partition uses; backup and restore as one file |
 
-- **Serial console works**: PL2303 adapter, 115200 8-N-1. CFE prints its banner but offers no autoboot-interrupt prompt. Linux boots to `login:`.
-- **Root shell**: telnet `192.168.1.1:23` (`nc 192.168.1.1 23` on macOS), user `admin` with the web-admin password, gives root BusyBox 1.17.2.
-- **CPU**: Broadcom BMIPS4350 V8.1 (2 threads), standard MIPS32 big-endian. 128 MB RAM, ~47 MB free after boot.
-- **UART**: ttyS0 at physical `0x10000280`, IRQ 8, Broadcom BCM63XX type (not 16550). Writing `0x41` to the FIFO register (`sw 10000294 41`) printed `A` on the serial line.
-- **Router tools**: `dw`/`sw` (physical memory read/write), `insmod`, `wget`, `tftp`. No `nc`, no `devmem`.
-- **Kernel**: Linux 3.4.11-rt19, gcc 4.6.2 (Buildroot 2011.11). Its `/proc/config.gz` and `/proc/kallsyms` are saved in `logs/`.
+What has been tested on the router and what only against sample data is
+listed in [docs/status.md](docs/status.md).
 
-## Bench tools
+## Screenshots
 
-Serial capture (adapter name changes between sessions; check `ls /dev/cu.*`):
+| | |
+|---|---|
+| ![Devices](images/ui-devices.jpg) **Devices.** Name, kind, traffic, fixed addresses, speed limits. | ![Tools](images/ui-tools.jpg) **Tools.** Everything runs on the router, so it shows the network from there. |
+| ![Internet and ports](images/ui-internet.jpg) **Internet and ports.** WAN port, second Internet connection, WireGuard, port forwarding. | ![DNS and filter](images/ui-dns.jpg) **DNS and filter.** Servers, block lists, own names. |
+| ![Wi-Fi](images/ui-wifi.jpg) **Wi-Fi.** Access point, or client of another network. | |
 
-```sh
-python3 tools/serial_capture.py /dev/cu.PL2303G-USBtoUART11230 logs/serial-new.txt
+The screenshots use sample data (`tools/dashboard_mock.py`).
+
+## Performance
+
+Measured on the router over its own Wi-Fi with a phone next to it, WPA2,
+against a speed test served from the wired side (`tools/wifispeed.py`):
+
+| | Download | Upload |
+|---|---|---|
+| CCMP in software | 5.0 Mbit/s | 2.9 Mbit/s |
+| CCMP in the chip | **12.7 Mbit/s** | **14.5 Mbit/s** |
+| UDP, one direction | 21.6 Mbit/s | |
+
+The last line is close to what 802.11g can carry, at about half the CPU.
+
+## Hardware support
+
+| Works | Driver | Notes |
+|---|---|---|
+| Serial console, DDB | `bcmuart` | Broadcom's own UART, 115200 8N1 |
+| Timer, interrupts | board code | one of the two hardware threads is used |
+| Ethernet, 4-port switch | `bcmeth` | port VLANs for LAN / WAN / second LAN, mirroring, pass-through groups |
+| SPI NAND flash | `bcmnand` | reads everything; writes only the settings area, and slot 1 after a switch is set |
+| PCIe | `bcmpcie` | root complex for the Wi-Fi chip |
+| Built-in Wi-Fi BCM43217 | `bnw` | station, monitor and access point, 802.11g, CCMP in the chip; PHY code from Linux b43 |
+
+| Missing | |
+|---|---|
+| VDSL / ADSL | closed vendor firmware |
+| Telephone ports | not attempted |
+| 802.11n | NetBSD's `net80211` has no HT |
+| USB | not attempted; the board has no known connector |
+| Second CPU thread | parked |
+
+## How it fits together
+
+```
+CFE (stock boot loader, never written)
+ ├── slot 0   stock firmware (Linux 3.4.11), never written: the way back
+ │             └── insmod spkboot.ko ── NetBSD from RAM      (works)
+ └── slot 1   first stage + NetBSD, LZMA packed              (in progress)
+unused tail   blocks 896/897: settings of the web interface
 ```
 
-TFTP server on the Mac's bench address, then on the router `tftp -p -l /proc/<file> -r <name> 192.168.1.2 6969`:
+NetBSD is one 12 MB image: the kernel with its root file system in a 7.5 MB
+memory disk. Nothing outside the router is needed. More in
+[docs/boot-chain.md](docs/boot-chain.md).
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| [`netbsd/`](netbsd/) | Patches against NetBSD `netbsd-11`: CPU support, board port, drivers, router userland and web interface |
+| [`build/`](build/) | `build-all.sh`: toolchain, kernel, memory disk and loader in one go; Dockerfile |
+| [`loader/`](loader/) | `spkboot`, which starts NetBSD from the stock Linux |
+| [`loader/stage1/`](loader/stage1/) | `spboot1`, the first stage CFE starts from flash, and `mkslot.py`, which builds and checks slot images |
+| [`tools/`](tools/) | Serial console, TFTP server, boot script, dashboard with sample data, Wi-Fi speed test, microcode disassembler |
+| [`docs/`](docs/) | Hardware, boot chain, building, installing, recovery, status, and the full bring-up log |
+| [`router-cases/`](router-cases/) | Profiles for the mapping tool |
+
+The NetBSD changes are commits on the branch
+[`speedport-bcm63381`](https://github.com/Gyuri1999/src/tree/speedport-bcm63381)
+of the fork `Gyuri1999/src`.
+
+## Quick start
 
 ```sh
-python3 tools/bench_tftpd.py 192.168.1.2 6969 /tmp/speedport-tftp
+WORK=/path/to/case-sensitive/dir sh build/build-all.sh   # docs/building.md
 ```
 
-Stop either one with Ctrl-C. macOS may ask once to allow incoming connections for Python.
+then start it on the router from RAM: [docs/installing.md](docs/installing.md).
+A power cycle brings the stock firmware back.
 
-## Summarize mapping progress
+## What was hard
 
-Run the read-only analyzer from this folder:
+- **Wi-Fi.** No BSD had a driver for this chip. `bnw` is new for the MAC, DMA
+  and `net80211` parts and uses the N-PHY code of Linux b43 behind a small
+  compatibility layer. The access point went deaf until the driver emptied a
+  power-management queue in the microcode that nothing documents.
+- **Two threads, one interrupt.** On the BMIPS4350 the soft interrupt SW0
+  goes to the *other* hardware thread. Probing it was harmless after Linux,
+  but after CFE it woke a thread sleeping in memory NetBSD had overwritten,
+  and the system froze a fixed time later, somewhere else in each build.
+- **What Linux leaves behind.** CFE hands over with the switch, PCIe and USB
+  without power, the PCIe core in reset and the flash without ECC. Each of
+  these had worked for weeks because the stock Linux had set it up.
 
-```sh
-python3 tools/netbsd_mapper.py
-```
+## Hardware facts
 
-The browser interface supports this ZTE case and additional router profiles. Start it with buttons:
+The full table is in [docs/hardware-map.md](docs/hardware-map.md).
 
-```sh
-python3 tools/netbsd_mapper_server.py
-```
+| | |
+|---|---|
+| Board | `963381REF2` |
+| SoC | Broadcom BCM63381B0 |
+| CPU | BMIPS4350 V8.1, MIPS32 big-endian, 2 threads, 600 MHz |
+| RAM / flash | 128 MB / 128 MB SPI NAND (Winbond W25N01GV) |
+| Wi-Fi | BCM43217 on PCIe (`14e4:a8db`), 2.4 GHz |
+| UART | Broadcom BCM63xx type at `0x10000280` |
+| Boot loader | CFE `1.0.38-116.118` |
+| Stock firmware | Linux 3.4.11-rt19, BusyBox 1.17.2 |
 
-Open `http://127.0.0.1:8765/` in the browser. The interface is in English. The router selector switches between the saved ZTE case and profiles you create with “New router profile…”. Each new profile starts with a generic hardware checklist and stores metadata you enter (vendor, model, SoC, CPU, architecture, bootloader, serial-console notes and serial framing defaults). Captures are analyzed in memory and raw capture data is not saved. After analysis, “Save sanitized findings to profile” stores only the parser's recognized facts, source label, timestamp and selected confidence in `router-cases/<profile>/findings.json`; the default confidence is “Needs review”.
+## Safety
 
-The Telnet panel can connect to a router on a private or link-local address, then run a fixed read-only Linux/BusyBox inventory (`uname`, selected `/proc` metadata and `dmesg`). It does not accept arbitrary shell commands. The Broadcom `ethswctl` query runs only for the built-in Speedport profile. The analyzer summarizes observed platform, memory, UART, interrupt, storage and network facts and lists areas that still need evidence; this is not a completion percentage or proof of NetBSD driver support. The username and password are not saved; the session stays in memory until you disconnect or stop the server. Telnet is unencrypted, so use it only on a trusted local network.
+- **A wrong flash write can brick the router.** CFE and slot 0 must never be
+  written. Take a full flash backup first and keep it private: it holds your
+  Wi-Fi keys and provider credentials.
+- Starting from RAM is the safe way to try this. NetBSD then writes only its
+  own settings, in blocks 896 and 897.
+- This is experimental software for one board revision, used at your own risk.
 
-The serial panel lists serial devices visible to the Mac when `pyserial` is installed (`python3 -m pip install pyserial`). It supports per-router baud rate, 5–8 data bits, N/E/O parity and 1/1.5/2 stop bits; flow control is disabled. The ZTE profile defaults to 115200 8-N-1. Select the USB-serial device, start capture, manually power-cycle/reboot the router when you are ready to capture its boot log, then choose “Stop and analyze”. The UI reads serial input only, keeps the capture in memory, extracts recognized facts, and discards the raw bytes. It does not send console commands or save a log file. Check the adapter voltage and pinout first: use the correct TTL level, connect ground and router TX to adapter RX, and do not connect VCC. Opening some USB-serial adapters can toggle DTR/RTS, so keep those lines away from router reset pins.
+## License
 
-Stop the local server with Ctrl-C. It binds to loopback only. Selected captures are sent to that local server for in-memory analysis and are not written to disk or sent to an external service.
+New code in this repository is under the BSD 2-Clause license, see
+[LICENSE](LICENSE). The files under `netbsd/patches/` change NetBSD sources
+and carry the licenses of the files they modify; the b43 PHY code is
+**GPL-2.0**, so a kernel built with `bnw` is covered by the GPL as a whole.
 
-To inspect a saved text capture without copying its raw contents into the report:
-
-```sh
-python3 tools/netbsd_mapper.py --capture /path/to/router-output.txt
-```
-
-Use `--json` instead of Markdown for machine-readable output. The analyzer reads only its explicit allowlist and the mapping checklist; it skips `backup/`, `sensitive/`, and configuration partitions. It reports checklist gaps, recommended next steps, and recognized sanitized facts from the capture, including supported RAM, boot handoff, kernel console and UART details. It does not modify the checklist or router.
-
-## Decode the original backup
-
-Use Python 3 and install the utility dependency in a virtual environment:
-
-```sh
-cd tools/zte-config-utility
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements.txt
-cd ../..
-tools/zte-config-utility/.venv/bin/python tools/decode_backup_interactive.py
-```
-
-The interactive script asks for label values with terminal echo disabled, stores the derived key and decoded XML in `sensitive/`, and suppresses decoder output that would reveal the key. This local utility copy has one type-annotation compatibility edit for Python 3.9; cryptographic and file-format logic are unchanged.
-
-## Handling
-
-The original backup and decoded XML can contain Wi-Fi, administrator, WAN and VoIP credentials. Keep this folder private and do not upload or commit it. The `.gitignore` excludes the backups, logs, XML and key files from Git.
-
-Do not flash arbitrary firmware or write to `/dev/mtd*`. The restore package is a configuration backup for this exact router, not an operating-system image.
+No vendor firmware or binaries are included. The Wi-Fi microcode has to be
+cut from Broadcom's driver by whoever builds the image
+([docs/building.md](docs/building.md)).
