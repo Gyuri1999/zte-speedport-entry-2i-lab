@@ -1,14 +1,16 @@
 # 802.11n: plan and state
 
-State on 24 December 2026: **step 1 is written and builds (kernel #84), and its
-parts were tested on a computer. Nothing of it has run on the router yet.** The
+State on 24 December 2026: **steps 1 and 2 are written and build (kernel #86),
+and their parts were tested on a computer. Nothing of it has run on the router
+yet.** Do not use kernel #84: it never turns WMM on, so it never offers 802.11n.
+The
 code is on the NetBSD branch `speedport-11n`, not in the patches of this
 repository.
 
 | Step | What | State |
 | --- | --- | --- |
 | 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | written, not run on the router |
-| 2 | A-MPDU reception: Block ACK agreement, reordering | not started |
+| 2 | A-MPDU reception: Block ACK agreement, reordering | written, not run on the router |
 | 3 | A-MPDU transmission; the largest gain for downloads | not started |
 | 4 | two streams, MCS 8-15 | not started |
 | 5 | 40 MHz, as an option | not started |
@@ -22,7 +24,6 @@ air as before; only the data part goes from 54 to 65 Mb/s at most.
 
 - HT Capabilities and HT Operation in beacons, probe and association responses.
   A station gets 802.11n only with WMM, and with encryption only with CCMP.
-- A station that asks for a Block ACK agreement gets "declined" until step 2.
 - CCMP replay check with one counter per traffic class. With a single counter,
   WMM frames that overtake each other would be dropped as replays.
 - A-MSDUs are split, because every 802.11n station may send them. The A-MSDU
@@ -39,7 +40,26 @@ air as before; only the data part goes from 54 to 65 Mb/s at most.
 - received frames up to 3839 bytes.
 
 WMM parameters are announced to the stations, but the router itself sends all
-its frames through one FIFO.
+its frames through one FIFO. WMM is now also on when the router is a client of
+another network; that mode has to be tested again.
+
+## Step 2
+
+Phones and computers can now send many frames in one transmission, with one
+Block ACK for all: faster uploads, from the station to the router.
+
+The microcode should send the Block ACKs by itself, as in `brcmsmac`; this is
+not verified for the version in use. The host does the rest, in the new file
+`ieee80211_ht.c`:
+
+- accepts agreements for TID 0-7, immediate Block ACK, without A-MSDUs inside;
+- the router offers 16 frames and 16 KB, a quarter of its receive ring, and
+  asks for 8 us between frames;
+- passes frames up in order. A missing frame is waited for until the station
+  moves on (a later frame, a Block Ack Request) or for 100 ms;
+- the power save bit counts when a frame arrives, not when it is passed up;
+- waiting frames are dropped when the station gets a new key, because their
+  packet numbers would spoil its replay check.
 
 ## Test on the router
 
@@ -47,6 +67,8 @@ its frames through one FIFO.
 | --- | --- |
 | `hw.bnw0.ht` | 1: 802.11n on (default). 0: 802.11g as before, for stations that associate afterwards |
 | `hw.bnw0.htmcs` | fixed MCS 0-7, or -1 for the rate control |
+| `hw.bnw0.ampdurx` | 1: accept A-MPDUs (default). 0: decline new agreements |
+| `hw.bnw0.bastats` | agreements and the work of the reordering buffer |
 | `hw.bnw0.htstats` | `tx` sent/acknowledged at once for MCS 0-7, `rx` received by MCS (the last number is all above 15), `big` frames above 2 KB |
 
 1. A phone associates; the console prints `802.11n, up to MCS 7`.
@@ -54,7 +76,9 @@ its frames through one FIFO.
    grows without acknowledgements, the transmit header is wrong; traffic then
    still runs at the 6 Mb/s fallback rate.
 3. `rx` counts: the phone sends 802.11n frames and gets its ACKs.
-4. Throughput against `hw.bnw0.ht=0`, 20 pings, power save with the phone's
+4. An upload from the phone: `bastats` shows `agreed` and a growing `inorder`.
+   Many `gap` with few `held` would mean that the station gets no Block ACKs.
+5. Throughput in both directions against `hw.bnw0.ht=0`, 20 pings, power save with the phone's
    screen off, and WPA2 rekeying.
 
 Not known until then: which ACK rate the microcode uses after an 802.11n frame,

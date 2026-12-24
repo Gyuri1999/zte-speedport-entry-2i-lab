@@ -5,7 +5,9 @@
 
 Takes ieee80211_input_amsdu() and the MCS table, PLCP and L-SIG functions out
 of the kernel sources and runs them under ASan/UBSan with a small replacement
-for mbufs: correct A-MSDUs, wrong ones, and random data.
+for mbufs: correct A-MSDUs, wrong ones, and random data.  Then the whole
+reordering buffer (ieee80211_ht.c) against a simulated sender that loses,
+repeats and shuffles frames.
 """
 import os, re, subprocess, sys, tempfile
 
@@ -145,15 +147,211 @@ int main(void) {
 			assert(p[0] == mcs && (p[1] | p[2] << 8) == len &&
 			    p[3] == 7 && !p[4] && !p[5]);
 		}
-	puts("all tests passed");
+	puts("A-MSDU and headers: all tests passed");
 	return 0;
 }
 '''
-with tempfile.TemporaryDirectory() as d:
-    c = os.path.join(d, 't.c')
-    open(c, 'w').write(C)
-    exe = os.path.join(d, 't')
+
+ht = open(os.path.join(SRC, 'sys/net80211/ieee80211_ht.c')).read()
+ht = re.sub(r'^(#include|__KERNEL_RCSID).*$', '', ht, flags=re.M)
+hdr = open(os.path.join(SRC, 'sys/net80211/ieee80211.h')).read()
+
+
+def header(name):
+    # a struct or a #define, exactly as in the kernel
+    m = re.search(r'^struct ' + name + r' \{.*?^\} __packed;\n', hdr, re.S | re.M)
+    if m is None:
+        m = re.search(r'^#define\s+' + name + r'\b.*\n', hdr, re.M)
+    assert m, name
+    return m.group(0)
+
+
+BA = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t u_int8_t; typedef uint16_t u_int16_t; typedef uint32_t u_int32_t;
+#define __packed __attribute__((__packed__))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define IEEE80211_ADDR_LEN 6
+#define IEEE80211_NODE_HT 0x40
+#define IEEE80211_BA_NTID 8
+#define IEEE80211_BA_MAXWIN 64
+#define IEEE80211_STATUS_SUCCESS 0
+#define IEEE80211_STATUS_DECLINED 37
+#define IEEE80211_ADDR_EQ(a, b) (memcmp(a, b, 6) == 0)
+''' + ''.join(map(header, '''ieee80211_frame ieee80211_qosframe
+ieee80211_frame_bar ieee80211_action_addba_req ieee80211_action_delba
+IEEE80211_FC0_VERSION_MASK IEEE80211_FC0_VERSION_0 IEEE80211_FC0_TYPE_MASK
+IEEE80211_FC0_TYPE_DATA IEEE80211_FC0_SUBTYPE_QOS IEEE80211_FC0_SUBTYPE_NODATA
+IEEE80211_FC1_DIR_MASK IEEE80211_FC1_DIR_DSTODS IEEE80211_FC1_MORE_FRAG
+IEEE80211_SEQ_FRAG_MASK IEEE80211_SEQ_SEQ_SHIFT IEEE80211_BAR_MULTITID
+IEEE80211_BA_PARAM_TID IEEE80211_BA_PARAM_TID_S IEEE80211_BA_PARAM_SIZE_S
+IEEE80211_BA_PARAM_IMMEDIATE IEEE80211_ACTION_CAT_BA IEEE80211_ACTION_ADDBA_REQ
+IEEE80211_ACTION_DELBA IEEE80211_DELBA_TID_S IEEE80211_DELBA_INITIATOR
+'''.split())) + r'''
+#define IEEE80211_QOS_TID 0x0f
+#define IEEE80211_IS_DSTODS(wh) (((wh)->i_fc[1] & 3) == 3)
+struct mbuf { uint8_t *m_data; int m_len, id; };
+struct ieee80211_rx_ba;
+struct callout { int on; };
+struct ieee80211_node { int ni_flags, ni_associd;
+    struct ieee80211_rx_ba *ni_rxba[8]; };
+struct ieee80211com { struct ieee80211_node *ic_bss; uint8_t ic_myaddr[6];
+    int ic_ba_rxwin; struct callout ic_ba_ch; struct ieee80211_node *ic_sta;
+    struct { unsigned bs_agreed, bs_declined, bs_inorder, bs_held, bs_gap,
+    bs_beyond, bs_old, bs_dup, bs_restart, bs_bar; } ic_ba_stats; };
+static int hz = 100, now = 0x7ffffff0, live, status, win, nout, out[1 << 20];
+static int leave_at = -1;
+static int getticks(void) { return now; }
+static void m_freem(struct mbuf *m) { if (m) { free(m->m_data); free(m); live--; } }
+#define mtod(m, t) ((t)(m)->m_data)
+#define malloc(s, t, f) calloc(1, s)
+#define free(p, t) free(p)
+#define callout_pending(c) ((c)->on)
+#define callout_schedule(c, t) ((c)->on = 1)
+#define callout_init(c, f) ((void)0)
+#define callout_setfunc(c, f, a) ((void)0)
+#define callout_halt(c, l) ((void)0)
+#define callout_destroy(c) ((void)0)
+#define splnet() 0
+#define splx(s) ((void)(s))
+void ieee80211_ba_stop_all(struct ieee80211_node *);
+static void ieee80211_iterate_nodes(struct ieee80211_node **t,
+    void (*f)(void *, struct ieee80211_node *), void *a) { f(a, *t); }
+static void ieee80211_input_pwrsave(struct ieee80211com *ic,
+    struct ieee80211_node *ni, uint8_t fc) { }
+static int ieee80211_input_frame(struct ieee80211com *ic, struct mbuf *m,
+    struct ieee80211_node *ni, int rssi, uint32_t ts, bool ba)
+    { assert(ba && nout < 1 << 20 && rssi == (m->id & 0x7f)); out[nout++] = m->id;
+      m_freem(m);
+      if (nout == leave_at) { ieee80211_ba_stop_all(ni); }	/* node leaves */
+      return 0; }
+static int ieee80211_send_addba_resp(struct ieee80211com *ic,
+    struct ieee80211_node *ni, int d, int st, int par, int to)
+    { status = st; win = par >> 6; return 0; }
+''' + ht + r'''
+#undef malloc
+#undef free
+static struct ieee80211_node bss, sta;
+static struct ieee80211com ic = { &bss, { 2, 1, 1, 1, 1, 1 }, 16 };
+static struct mbuf *mk(int len) { struct mbuf *m = calloc(1, sizeof *m);
+    m->m_data = calloc(1, len); m->m_len = len; live++; return m; }
+static void in(int id) { struct mbuf *m = mk(26);
+    m->m_data[0] = 0x88; m->m_data[1] = 1; memcpy(m->m_data + 4, ic.ic_myaddr, 6);
+    m->m_data[22] = id << 4; m->m_data[23] = id >> 4; m->id = id;
+    assert(ieee80211_ba_input(&ic, m, &sta, id & 0x7f, 0)); }
+static void action(const void *p, int n) { struct mbuf *m = mk(24 + n);
+    memcpy(m->m_data + 4, ic.ic_myaddr, 6); memcpy(m->m_data + 24, p, n);
+    ieee80211_ba_recv_action(&ic, m, &sta); m_freem(m); }
+static void addba(int par, int ssn) { uint8_t b[9] =
+    { 3, 0, 1, par, par >> 8, 0, 0, ssn << 4, ssn >> 4 }; action(b, 9); }
+static void bar(int ssn) { struct mbuf *m = mk(20); m->m_data[0] = 0x84;
+    memcpy(m->m_data + 4, ic.ic_myaddr, 6); m->m_data[18] = ssn << 4;
+    m->m_data[19] = ssn >> 4; ieee80211_ba_recv_bar(&ic, m, &sta); m_freem(m); }
+static void tick(int n) { now = (int)((unsigned)now + n);
+    if (ic.ic_ba_ch.on) { ic.ic_ba_ch.on = 0; ba_age(&ic); } }
+
+/* loss per thousand; up: the sender gives up after so many tries */
+static void simulate(int seed, int loss, int giveup, int total) {
+	static int tries[1 << 20]; static char acked[1 << 20];
+	int base = 0, start = random() & 0xfff, lost = 0;
+	memset(tries, 0, sizeof tries); memset(acked, 0, sizeof acked);
+	nout = 0; addba(2 | (random() % 3 ? 16 : 64) << 6, start);
+	assert(status == 0 && win == 16);
+	while (base < total) {
+		for (int i = base; i < base + win && i < total; i++) {
+			if (acked[i]) continue;
+			if (tries[i] == giveup) { acked[i] = 2; lost++; continue; }
+			tries[i]++;
+			if (random() % 1000 >= loss) { in(start + i);
+				/* sometimes the Block Ack is lost: sent again */
+				if (random() % 1000 >= loss / 2) acked[i] = 1; }
+		}
+		int old = base;
+		while (base < total && acked[base]) base++;
+		if (base != old && random() % 2 && lost) bar(start + base);
+		if (random() % 8 == 0) tick(1);
+	}
+	/* one gap each time; the window has room for 8 */
+	for (int i = 0; i < 8; i++) tick(20);
+	/* nothing twice, always forward, and nothing more is missing */
+	int prev = -1, n = 0; static char seen[1 << 20]; memset(seen, 0, sizeof seen);
+	for (int i = 0; i < nout; i++) { int id = out[i] - start;
+		assert(id > prev && !seen[id]); seen[id] = 1; prev = id; n++; }
+	assert(n + lost >= total); if (!lost) assert(n == total);
+	assert(live == 0);
+}
+int main(void) {
+	sta.ni_flags = IEEE80211_NODE_HT; sta.ni_associd = 1; ic.ic_sta = &sta;
+	for (int s = 0; s < 400; s++) { srandom(s);
+		simulate(s, s % 5 * 100, s % 3 ? 1000 : 3, 20000); }
+	assert(ic.ic_ba_stats.bs_restart == 0);
+	/* a gap: held for 100 ms, then passed up */
+	nout = 0; addba(2, 4094); assert(win == 16); in(4095); in(4096 + 1);
+	assert(nout == 0); tick(5); assert(nout == 0); tick(6);
+	assert(nout == 1); tick(11); assert(nout == 2 && live == 0);
+	in(4094); assert(nout == 2 && live == 0);	/* too late */
+	/* the station numbers anew */
+	for (int i = 0; i < 200; i++) in(3000 + i);
+	assert(nout == 2 + 200 - 127 &&	/* 4094 was the first */
+	    ic.ic_ba_stats.bs_restart == 1);
+	/* refused: delayed, TID 9, switched off */
+	addba(0, 0); assert(status == 37); addba(2 | 9 << 2, 0);
+	assert(status == 37); ic.ic_ba_rxwin = 0; addba(2, 0);
+	assert(status == 37); ic.ic_ba_rxwin = 16;
+	/* DELBA passes up what waits; then there is no agreement */
+	nout = 0; addba(2, 10); in(12); in(11);
+	action("\3\2\0\10\0\0", 6); assert(nout == 2 && out[0] == 11 && !live);
+	assert(sta.ni_rxba[0] == NULL);
+	/* one past the window of 16 moves it by exactly one */
+	nout = 0; addba(2, 10); in(12); in(25); assert(nout == 0);
+	in(26); assert(nout == 0); in(11); assert(nout == 2 && out[0] == 11);
+	bar(25); assert(nout == 4 && out[3] == 26 && live == 0);
+	/* a new key drops what waits but keeps the agreement */
+	nout = 0; addba(2, 10); in(12); ieee80211_ba_newkey(&sta);
+	assert(live == 0 && sta.ni_rxba[0]); in(10); in(11); in(12); assert(nout == 3);
+	/* the station leaves while its frames are passed up */
+	nout = 0; addba(2, 10); for (int i = 11; i < 20; i++) in(i);
+	leave_at = 3; in(10); assert(nout == 3 && live == 0 && !sta.ni_rxba[0]);
+	leave_at = -1;
+	/* anything at all */
+	for (int i = 0; i < 2000000; i++) {
+		if (nout > 1 << 19) nout = 0;
+		int r = random() % 1000;
+		if (r < 3) addba(random() & 0xffff, random() & 0xfff);
+		else if (r < 5) { uint8_t b[12]; for (int k = 0; k < 12; k++)
+			{ b[k] = random(); } b[0] = 3; b[1] &= 3; action(b, random() % 13); }
+		else if (r < 15) bar(random() & 0xfff);
+		else if (r < 30) tick(random() % 12);
+		else if (r < 31) ieee80211_ba_stop_all(&sta);
+		else { int len = random() % 40 + 1; struct mbuf *m = mk(len);
+			for (int k = 0; k < len; k++) m->m_data[k] = random();
+			if (len >= 26 && random() % 8) { m->m_data[0] = 0x88;
+				m->m_data[1] = 1; m->m_data[22] &= 0xf0;
+				memcpy(m->m_data + 4, ic.ic_myaddr, 6);
+				if (random() % 4) m->m_data[23] = i >> 9; }
+			if (!ieee80211_ba_input(&ic, m, &sta, 0, 0)) m_freem(m); }
+	}
+	ieee80211_ba_stop_all(&sta); assert(live == 0);
+	puts("reordering: all tests passed");
+	return 0;
+}
+'''
+
+
+def run(name, text):
+    c = os.path.join(d, name + '.c')
+    open(c, 'w').write(text)
+    exe = os.path.join(d, name)
     subprocess.run(['cc', '-g', '-O1', '-Wall', '-Wno-unused-function',
                     '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=undefined', '-o', exe, c], check=True)
-    sys.exit(subprocess.run([exe]).returncode)
+    return subprocess.run([exe]).returncode
+
+
+with tempfile.TemporaryDirectory() as d:
+    sys.exit(run('amsdu', C) or run('ba', BA))
