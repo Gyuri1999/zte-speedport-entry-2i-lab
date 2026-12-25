@@ -83,8 +83,9 @@ Read from the microcode in use (ucode30 784.2), not measured:
   phone was used again it was back on `bnw1` (14 of 15 pings), without a restart
   of the router. So reception was not stuck. The phone had left for another
   network by itself and was put back by hand. Why it left is not known: it knows
-  the home network too, which is the stronger choice for it. A test with a
-  sleeping phone that stays on `bnw1` is still to be done.
+  the home network too and may simply have preferred it. Back on `bnw1`, 58 of
+  60 pings in a minute, 278 ms on average. A test with a sleeping phone that
+  stays on `bnw1` is still to be done.
 - The page adds received and transmitted errors of an interface, so its "err"
   says nothing about loss on the air by itself. `bnw1` is reported without a
   link although it is on the air; only the number in the status is wrong.
