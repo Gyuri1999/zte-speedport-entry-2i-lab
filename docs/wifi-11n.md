@@ -353,7 +353,9 @@ flash. #96 has the calibration as `hw.bnw0.txcal` (1 = run, 0 = take out).
 
 `hw.bnw0.phydump` of #95 stopped the kernel: PHY register 0x00a gives a bus
 error (so do 0x002, 0x003, 0x088 to 0x08a, 0x08d, 0x08e, 0x098 and 0x099).
-#96 leaves out 0x00a. The registers were read through ddb instead, which survives bus errors:
+#96 left out 0x00a and stopped at another one, only because of `sysctl hw`, which
+reads every node. So #97 has no `phydump` any more; do not flash #95 or #96.
+The registers were read through ddb instead, which survives bus errors:
 halfword at 0xc475c3fe = PHY address, 0xc475c3fc = data, 0xc475c3f4 and
 0xc475c3f8 the same for the radio (`logs/regs/phy-stockstart-*.txt`).
 
