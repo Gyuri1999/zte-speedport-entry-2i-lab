@@ -196,6 +196,34 @@ With #92 and the phone, 25 December:
 - The chip's PMU, regulator and PLL registers are the same after both ways to
   start, so the boot path does not explain it there.
 
-Next: the same test, run by the router alone, with the computer's USB 3 hub
-unplugged. Do not read core registers that do not exist (0x54e): bus error,
+The same test run by the router alone (1400 bytes, MCS 4, no retries), with
+the computer's USB 3 hub in place and unplugged for about 25 seconds:
+
+- Hub in place: median 63 of 150 replies, 640 false detections a second.
+- Hub unplugged: the phone did not answer at all (4 samples), 2200 false
+  detections a second. After it was back: median 53 and 680.
+- So removing the hub did not help. Few samples, and the phone may have been
+  moved meanwhile.
+
+With the hub unplugged the first time (12:05) the router stopped answering on
+the network and the console, and needed a power cycle. The second time the
+UART interrupt was masked (register 0x290) and it went on. That points to
+noise on the unpowered serial line, but it was seen once only. To be fixed in
+`bcmuart.c`.
+
+Transmit power: `recalc_txpower` of the b43 N-PHY code is never called, so
+neither the regulatory limit nor the lower power for each rate is applied.
+Target 19 dBm for both chains (`TXPCTL_TPWR` 0x4c4c). Lowered while running,
+120 pings of 1400 bytes, MCS 4, no retries, phone at -50 dBm:
+
+| Power | Replies of 120 |
+|---|---|
+| 19 dBm | 47, 42, 46 |
+| 15 dBm | 79, 80 |
+| 11 dBm | 75, 24 |
+
+The phone then moved away (-66 to -72 dBm) and nothing got through at any
+power, so the last rounds do not count. To be repeated with the phone still.
+
+Do not read core registers that do not exist (0x54e): bus error,
 the kernel stops in ddb.
