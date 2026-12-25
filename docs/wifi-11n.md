@@ -1,8 +1,8 @@
 # 802.11n: plan and state
 
 State on 25 December 2026: **steps 1 and 2 work from flash with kernel #100, on
-by default, about 25 Mb/s to a phone near by. Step 3, A-MPDU transmission, is written
-and builds (#101), and is off at first; it has not run on the router yet.** What
+by default, about 25 Mb/s to a phone near by. Step 3, A-MPDU transmission, works
+with #101 (in flash) and gives 46 to 49 Mb/s; it is off after a start.** What
 follows is how it came to this, in the order it happened.
 
 State on 24 December 2026: **steps 1 and 2 are written and build (kernel #86),
@@ -42,7 +42,7 @@ repository.
 | --- | --- | --- |
 | 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | works, encrypted by the chip (since #88) |
 | 2 | A-MPDU reception: Block ACK agreement, reordering | on the router: agreed and frames in order; speed not measured |
-| 3 | A-MPDU transmission; the largest gain for downloads | written and tested on a computer (#101), not on the router |
+| 3 | A-MPDU transmission; the largest gain for downloads | works (#101), 46 to 49 Mb/s with UDP; off after a start |
 | 4 | two streams, MCS 8-15 | not started |
 | 5 | 40 MHz, as an option | not started |
 
@@ -488,7 +488,7 @@ finds the best rate, but takes some seconds of traffic to climb. Left as it is.
 One frame at a time, with its own preamble, back-off and acknowledgement, does not
 allow much more than this at MCS 7. More needs A-MPDU transmit.
 
-## Step 3: A-MPDU transmission (#101, not on the router yet)
+## Step 3: A-MPDU transmission (#101)
 
 What the microcode (ucode30_mimo, disassembled) does with a run of frames, read
 from its code; it agrees with what `brcmsmac` expects:
@@ -523,4 +523,35 @@ about two seconds of traffic.
 software: 1000 runs with up to 40 % loss, lost Block Acks, underflow, sleeping
 stations and new keys. Everything arrives once and in order, or is counted as
 lost. Six faults put in on purpose were all found. It cannot show that the real
-chip reads the headers as the disassembly suggests.
+chip reads the headers as the disassembly suggests; the router did, see below.
+
+### On the router
+
+#101 written to slot 1, read back the same, started from flash (25 December 2026).
+The phone (an Apple device, -23 to -29 dBm) agreed at once to a window of 64. UDP to it, 80 Mb/s
+offered, 4 s each, rate control on; acknowledged frames only:
+
+| `ampdutx` | Mb/s | frames sent again |
+|---|---|---|
+| 0 | 25.1, 24.9 | |
+| 4 | 42.0 | 7 % |
+| 8 | 45.1 | 11 % |
+| 16 | 46.8, 46.1 | 14, 8 % |
+| 32 | 49.1 | 6 % |
+
+20 s at 32 with 55 Mb/s offered: 43.5, 46.3, 47.4, 47.4 Mb/s, no transmit timeout.
+1440 of 1440 pings of 1400 octets, sent 24 at a time, were answered, so the station
+can read the frames.
+
+Open: **some frames reach the phone's IP layer twice.** With `ampdutx` 32 it answered
+34 and 39 of 400 pings twice under load, without A-MPDUs none. `tcpdump` on
+`bnw0` shows one request, with one sequence number, and two replies with different IP
+ids. It happens when the Block Ack did not reach us and the driver sent the frames again,
+which it must, but only in a part of those cases (`ampdutx` 1: 144 sent again, 13
+doubles), at MCS 3 as at MCS 7. The station should drop them by their sequence
+number. The phone keeps the order (720 pings, no step back), so it does use the window.
+Why they get through is not known. TCP copes with it. An idea: ask with a Block Ack Request what
+arrived before sending again. Also not known: why 3 % of the Block Acks are missed
+in bulk traffic and 5 to 13 % in the ping test.
+
+Not measured yet: TCP.
