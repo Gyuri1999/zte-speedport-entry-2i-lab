@@ -1,0 +1,47 @@
+# Wi-Fi repeater
+
+State on 25 December 2026: written, built as #104, tested on the computer only.
+Nothing here has been seen on the air yet.
+
+## Can the chip do both roles?
+
+Read from the microcode in use (ucode30 784.2), not measured:
+
+- A data frame to our own address is acknowledged without a look at the access
+  point bit.
+- Group frames are passed up when their BSSID is the one in the address filter,
+  in either mode. So the filter holds the BSSID of the other network; frames of
+  our own stations are addressed to us and do not need it.
+- In access point mode the clock is not taken from beacons. The other network's
+  beacons still come up. We do not sleep as a station, so nothing needs that
+  clock.
+- Both roles have one address, because the filter has only one for "ours".
+
+## How it is done
+
+- `bnw0` is the station, `bnw1` the access point, in one bridge with the LAN.
+  Two `ieee80211com` structures share the ring, the keys and the radio.
+- `bnw1` is on the air only while `bnw0` is associated, and on its channel. It
+  goes off while `bnw0` scans.
+- Received frames go to one of the two by direction, type and sender
+  (`bnw_rx_ic()`).
+- Group keys of `bnw1` use a key slot above 3. Slots 0-3 are where the chip
+  looks for the group keys of the other network.
+- `WIFI_MODE=repeater` in `router.conf`, or Wi-Fi → Λειτουργία in the page.
+
+## Known limits
+
+- One radio: about half the speed.
+- If the other network is lost, so is our Wi-Fi: the page is then reached by
+  cable only.
+- The other network must be WPA2 on channels 1 to 11, with other addresses than
+  192.168.1.x.
+
+## Test on the router
+
+1. With the cable and the serial console: #104 starts, `bnw1` exists, and the
+   normal access point works as before.
+2. Repeater on: `bnw0` associates, "on the air" in the log, `bnw1` visible.
+3. A phone joins `bnw1`, gets an address and has Internet.
+4. Speed; then half an hour without a transmit timeout.
+5. The other network off and on: `bnw1` comes back.

@@ -109,7 +109,7 @@ struct ieee80211_node { struct ieee80211com *ni_ic; int ni_flags, ni_associd, re
 struct ieee80211_amrr_node { int amn_txcnt, amn_retrycnt; };
 struct bnw_hwkey { int hk_algo; };
 ''' + cut(r'^struct bnw_txba \{.*?^\};$') + cut(r'^struct bnw_node \{.*?^\};$') + r'''
-struct bnw_softc { struct ifnet sc_if; struct ieee80211com sc_ic;
+struct bnw_softc { struct ifnet sc_if, sc_apif; struct ieee80211com sc_ic, sc_apic; bool sc_apon;
     int sc_httest, sc_htmcs, sc_curchan, sc_txidx, sc_txused, sc_txmax,
     sc_tx_timer, sc_mcused; struct bnw_hwkey sc_hwkey[BNW_NKEYS];
     struct { bus_addr_t ds_addr; } sc_txseg; uint8_t *sc_txkva;
@@ -171,6 +171,7 @@ static void bnw_tx(struct bnw_softc *, struct mbuf *, struct ieee80211_node *,
     struct ieee80211_key *);
 ''' + cut(r'^static const struct bnw_mcs \{.*?^\};$') + func('bnw_plcp_ht') \
     + func('bnw_lsig_len') + func('bnw_ht_next') + func('bnw_tx_desc') \
+    + 'static void bnw_start_both(struct bnw_softc *s) { bnw_start(&s->sc_if); }\n' \
     + func('bnw_txeof') \
     + cut(r'^/\*\n \* A-MPDU transmission \(hw.*?^/\* end of A-MPDU transmission \*/$') \
     + r'''

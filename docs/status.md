@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #102 in flash (25 December). The full
+State of 24 December 2026, kernel #103 in flash (25 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -83,7 +83,8 @@ leaves, the fault appears; set again, it is gone.
   40 s after `reboot`. WAN and access point came up.
 - #103 is built with the new dashboard (themes Αιγαίο and Τερματικό, light/dark
   choice, summary, traffic map for phones). Tested with the mock server and
-  accepted by `spupdate check`; not in flash yet.
+  accepted by `spupdate check`; the user put it in flash through the page, and
+  slot 1 read back passes the boot checks.
 - Through the page for real (25 December 2026): the user put #102 over #101 with
   a browser. Slot 1 read back held the file and passed the boot checks, and the
   router came up with #102, Wi-Fi and settings included.
@@ -135,7 +136,7 @@ In this order (decided 24 December 2026).
    - 40 MHz as an option.
 2. **Repeater:** client of one network and access point at the same time. One
    radio, so both sit on the channel of the other network and share the air:
-   about half the speed. `bnw` and `net80211` do one role at a time today;
-   whether the microcode in use allows both is not checked. With a second
+   about half the speed. Written in #104, **not yet run on the router**: see
+   [wifi-repeater.md](wifi-repeater.md). With a second
    access point on a LAN port, the client mode should already do the same job
    without that loss (not tested).
