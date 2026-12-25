@@ -67,8 +67,8 @@ missing, CFE ignores slot 1 and starts the stock firmware.
 ## Updating
 
 For a router that already runs #83 or later. Slot 1 was
-written this way from the console; **the page itself has not yet been used on a
-real router** ([status.md](status.md) says what was tested).
+written this way from the console; the page did it on the real router for the first time with #102
+([status.md](status.md) says what was tested).
 
 1. Build the file: `STEPS="kernel ramdisk loader update"`, see
    [build/README.md](../build/README.md). With the Wi-Fi firmware in it, the

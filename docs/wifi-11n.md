@@ -2,7 +2,7 @@
 
 State on 25 December 2026: **steps 1 and 2 work from flash with kernel #100, on
 by default, about 25 Mb/s to a phone near by. Step 3, A-MPDU transmission, works
-with #101 (in flash) and gives 46 to 49 Mb/s; it is off after a start.** What
+with #101 (in flash) and gives 46 to 49 Mb/s; on from the start since #102.** What
 follows is how it came to this, in the order it happened.
 
 State on 24 December 2026: **steps 1 and 2 are written and build (kernel #86),
@@ -42,7 +42,7 @@ repository.
 | --- | --- | --- |
 | 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | works, encrypted by the chip (since #88) |
 | 2 | A-MPDU reception: Block ACK agreement, reordering | on the router: agreed and frames in order; speed not measured |
-| 3 | A-MPDU transmission; the largest gain for downloads | works (#101), 46 to 49 Mb/s with UDP; off after a start |
+| 3 | A-MPDU transmission; the largest gain for downloads | works (#101), 46 to 49 Mb/s with UDP; on since #102 |
 | 4 | two streams, MCS 8-15 | not started |
 | 5 | 40 MHz, as an option | not started |
 
@@ -557,4 +557,4 @@ in bulk traffic and 5 to 13 % in the ping test.
 Not measured yet: TCP.
 
 #102 starts with `ampdutx` 32. It is built, and the running #101 accepts the file
-(`spupdate check`). It is meant to be the first update through the page.
+(`spupdate check`). It went into flash through the web page.

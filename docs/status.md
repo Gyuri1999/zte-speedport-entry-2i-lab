@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #101 in flash (25 December). The full
+State of 24 December 2026, kernel #102 in flash (25 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -81,8 +81,9 @@ leaves, the fault appears; set again, it is gone.
   network held the file byte for byte and passed the boot checks, and the
   router started the new version by itself; the web interface answered about
   40 s after `reboot`. WAN and access point came up.
-- The page was used with the mock server only; a real update through it is
-  not done yet.
+- Through the page for real (25 December 2026): the user put #102 over #101 with
+  a browser. Slot 1 read back held the file and passed the boot checks, and the
+  router came up with #102, Wi-Fi and settings included.
 
 ## Long run from flash
 
@@ -121,8 +122,8 @@ technician tools, settings in flash across a power cycle.
 In this order (decided 24 December 2026).
 
 1. **802.11n** ([plan and state](wifi-11n.md); steps 1 and 2 work,
-   about 25 Mb/s with UDP; step 3, A-MPDU transmission, works with #101, 46 to
-   49 Mb/s, off after a start). Before, with 802.11g: 12-14 Mbit/s measured with TCP. The chip can do two streams, in theory 144 Mb/s in a 20 MHz channel and
+   about 25 Mb/s with UDP; step 3, A-MPDU transmission, works since #101, 46 to
+   49 Mb/s; on from the start in #102). Before, with 802.11g: 12-14 Mbit/s measured with TCP. The chip can do two streams, in theory 144 Mb/s in a 20 MHz channel and
    300 Mb/s in 40 MHz; the Ethernet ports are 100 Mbit/s. The `net80211` in
    use has no HT, so this is a large job:
    - HT information elements and negotiation in `net80211`, WMM;
