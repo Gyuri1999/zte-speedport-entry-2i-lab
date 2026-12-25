@@ -91,5 +91,14 @@ Read from the microcode in use (ucode30 784.2), not measured:
 - The page adds received and transmitted errors of an interface, so its "err"
   says nothing about loss on the air by itself. `bnw1` is reported without a
   link although it is on the air; only the number in the status is wrong.
-- Not tried yet: speed through both hops, saving the Wi-Fi settings again on
-  #105, loss and return of the other network.
+- Loss and return of the home network, #105: **failed**. The dhcpcd of the WAN
+  port was never stopped (`dhcpcd -x` without a name does not find a dhcpcd that
+  was started for one interface). With a cable in the WAN port, that one got its
+  address again (192.168.2.x), after which the clients had no Internet through
+  the router while NAT was still on `bnw0`. Client mode has the same fault.
+  `rc.router` now stops them by name: #106, built and tested on the computer, not
+  in flash. Until then: no cable in the WAN port while the repeater is on.
+- In that test the status showed `bnw0` with a link in every sample, so it is not
+  shown that the Wi-Fi of the other router really went away.
+- Not tried yet: speed through both hops, saving the Wi-Fi settings again,
+  loss and return of the other network with #106.
