@@ -243,8 +243,37 @@ Suspect: data frames went out as the same signal from both antennas
 cyclic delay diversity with two chains. #93 (in flash since 25 December) sends
 with CDD and has `hw.bnw0.txant` (1, 2 = one chain, 3 = as before, 4 = CDD),
 `hw.bnw0.txpower`, `rxdbm0` and `rxdbm1`; it applies the power limits, refuses
-unknown core registers and drops console characters with line errors. Its
-effect on the Wi-Fi is not measured yet.
+unknown core registers and drops console characters with line errors.
+
+Result with #93: the suspicion was wrong. Replies of 100 (1400 bytes, no
+retries, phone still):
+
+| Chains | MCS 4 | MCS 7 |
+|---|---|---|
+| 0 only | 23, 16 | 29, 32, 31 |
+| 1 only | 39, 38 | 56, 54, 52 |
+| both, same signal | 86, 62 | 43, 42, 40 |
+| both, CDD | 6, 12, 13 | 1, 5, 4 |
+
+Both chains receive the phone about equally (-24 to -35 dBm), so no antenna
+is disconnected. The same signal from both chains is the default again (not in
+flash yet; #93 starts with CDD, set `hw.bnw0.txant=3` after each start).
+
+The losses come in bursts of 100 to 300 ms, with 11g too (ping every 20 ms,
+`#` answered):
+
+    ant1 mcs0 56 #####.......########..#.###.#####...#####.####..#####.######...#.#..######.....#######..#...........
+    ant3 11g24   ################..#............##########..#..##..##.############........###....###....###.#..##...#
+    ant4 11g24   .....##............................#...##########........##...........#..................####.......
+
+A few minutes later MCS 7 got nearly nothing at the same place. So something
+switches on and off: the phone sharing its radio (Bluetooth, looking for other
+networks), another transmitter, or our chip. Next: Bluetooth off on the phone,
+and another device in its place.
+
+At the first start of #93 `spdhcpd` ended with ENOMEM from `getifaddrs()`, and
+no client got an address. It tries again now (NetBSD be4aad438, not in flash
+yet; until then `sh /etc/rc.router dhcp`).
 
 Do not read core registers that do not exist (0x54e): bus error,
 the kernel stops in ddb.
