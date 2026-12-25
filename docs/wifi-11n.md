@@ -176,6 +176,9 @@ MCS 6 with a full queue, by payload size:
 Every frame costs about 0.9 ms before its first byte; 0.2 to 0.4 ms would be
 normal. The transmitter waits. To be checked: whether the medium looks busy to
 the chip, and the backoff parameters (Linux sets the EDCF bit in `0x688` and in
-the host flags explicitly, this driver does not). Kernel #92 (built, not in
-flash) can read and change these while it runs: `hw.bnw0.reg`, `regval`,
+the host flags explicitly, this driver does not). Kernel #92, in flash,
+can read and change these while it runs: `hw.bnw0.reg`, `regval`,
 `ifsstat`.
+
+First look with #92, no traffic: the medium is busy in 2 to 10 % of the
+samples; CWmin 15, CWmax 1023, slot 9 us, EDCF off. Nothing wrong there.

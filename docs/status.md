@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #91 in flash (25 December). The full
+State of 24 December 2026, kernel #92 in flash (25 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
