@@ -1,7 +1,9 @@
 # Wi-Fi repeater
 
 State on 25 December 2026: written. #104 is in flash, starts, and has `bnw1`.
-The repeater has not been switched on yet; nothing here has been seen on the air.
+Step 1 of the test below is done: the normal access point works as before (phone
+connected, UDP to it 46.3, 49.2 and 50.1 Mb/s in three runs of 4 s, no transmit
+timeout). The repeater has not been switched on yet.
 
 ## Can the chip do both roles?
 
