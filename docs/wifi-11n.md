@@ -268,8 +268,24 @@ The losses come in bursts of 100 to 300 ms, with 11g too (ping every 20 ms,
 
 A few minutes later MCS 7 got nearly nothing at the same place. So something
 switches on and off: the phone sharing its radio (Bluetooth, looking for other
-networks), another transmitter, or our chip. Next: Bluetooth off on the phone,
-and another device in its place.
+networks), another transmitter, or our chip.
+
+Bluetooth off on the phone, one run each (answers; signal -27 to -43 dBm):
+
+| Test | Bluetooth on | Bluetooth off |
+|---|---|---|
+| chain 0, MCS 0, 56 bytes | 58/100 | 86/100 |
+| chain 0, MCS 0, 1400 bytes | 26/100 | 24/100 |
+| chain 0, MCS 7, 1400 bytes | 0/100 | 12/100 |
+| chain 1, MCS 7, 1400 bytes | 3/100 | 18/100 |
+| both, same signal, 11g 24 Mb/s | 57/100 | 62/100 |
+| both, CDD, 11g 24 Mb/s | 20/100 | 47/100 |
+
+The bursts are still there, so Bluetooth is not the main cause. The better
+numbers prove little: single runs, and the phone had joined again in between.
+The signal is strong, so weak reception is not the reason either. Next:
+another device in the phone's place, then the same kernel started through the
+stock Linux, as on 6 December when it lost few frames.
 
 At the first start of #93 `spdhcpd` ended with ENOMEM from `getifaddrs()`, and
 no client got an address. It tries again now (NetBSD be4aad438, not in flash
