@@ -81,8 +81,10 @@ Read from the microcode in use (ucode30 784.2), not measured:
   whether frames for a sleeping station get lost next to the station role.
   Later the same day `bnw1` had received nothing for some 12 minutes; when the
   phone was used again it was back on `bnw1` (14 of 15 pings), without a restart
-  of the router. So reception was not stuck. Whether the phone had left is open;
-  the serial adapter is missing from the computer, so hostapd's log was not read.
+  of the router. So reception was not stuck. The phone had left for another
+  network by itself and was put back by hand. Why it left is not known: it knows
+  the home network too, which is the stronger choice for it. A test with a
+  sleeping phone that stays on `bnw1` is still to be done.
 - The page adds received and transmitted errors of an interface, so its "err"
   says nothing about loss on the air by itself. `bnw1` is reported without a
   link although it is on the air; only the number in the status is wrong.
