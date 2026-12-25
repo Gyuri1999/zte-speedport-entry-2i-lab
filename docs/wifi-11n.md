@@ -225,5 +225,26 @@ Target 19 dBm for both chains (`TXPCTL_TPWR` 0x4c4c). Lowered while running,
 The phone then moved away (-66 to -72 dBm) and nothing got through at any
 power, so the last rounds do not count. To be repeated with the phone still.
 
+Repeated with the phone on a table at 2 m, replies of 100 (MCS 4, 1400 bytes):
+
+| Power | Five rounds | Mean |
+|---|---|---|
+| 19 dBm | 29, 85, 63, 89, 60 | 65 |
+| 15 dBm | 86, 78, 59, 79, 85 | 77 |
+| 13 dBm | 41, 97, 73, 99, 64 | 75 |
+| 11 dBm | 59, 96, 96, 76, 86 | 83 |
+
+A small gain at most; the spread between rounds is larger. Right after, the
+phone's signal changed from -25 to -50 and -60 dBm, reportedly without being
+moved, and MCS 7 got 13 replies of 640.
+
+Suspect: data frames went out as the same signal from both antennas
+(`0x00c0`, SISO), which cancels out at some places. Broadcom's driver uses
+cyclic delay diversity with two chains. #93 (built, not in flash yet) sends
+with CDD and has `hw.bnw0.txant` (1, 2 = one chain, 3 = as before, 4 = CDD),
+`hw.bnw0.txpower`, `rxdbm0` and `rxdbm1`; it applies the power limits, refuses
+unknown core registers and drops console characters with line errors. Not
+tested yet.
+
 Do not read core registers that do not exist (0x54e): bus error,
 the kernel stops in ddb.
