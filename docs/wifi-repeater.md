@@ -1,7 +1,7 @@
 # Wi-Fi repeater
 
-State on 25 December 2026: written, built as #104, tested on the computer only.
-Nothing here has been seen on the air yet.
+State on 25 December 2026: written. #104 is in flash, starts, and has `bnw1`.
+The repeater has not been switched on yet; nothing here has been seen on the air.
 
 ## Can the chip do both roles?
 

@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #103 in flash (25 December). The full
+State of 24 December 2026, kernel #104 in flash (25 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -136,7 +136,8 @@ In this order (decided 24 December 2026).
    - 40 MHz as an option.
 2. **Repeater:** client of one network and access point at the same time. One
    radio, so both sit on the channel of the other network and share the air:
-   about half the speed. Written in #104, **not yet run on the router**: see
+   about half the speed. Written in #104, which is in flash and starts; **the
+   repeater itself has not been switched on yet**: see
    [wifi-repeater.md](wifi-repeater.md). With a second
    access point on a LAN port, the client mode should already do the same job
    without that loss (not tested).
