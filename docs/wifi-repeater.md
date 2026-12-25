@@ -4,7 +4,8 @@ State on 25 December 2026: written. #104 is in flash, starts, and has `bnw1`.
 Step 1 of the test below is done: the normal access point works as before (phone
 connected, UDP to it 46.3, 49.2 and 50.1 Mb/s in three runs of 4 s, no transmit
 timeout). The repeater
-connects and transmits, see Results; no client has used it yet.
+connects and transmits, see Results; a phone has
+Internet through it.
 
 ## Can the chip do both roles?
 
@@ -65,4 +66,13 @@ Read from the microcode in use (ucode30 784.2), not measured:
   `bnw1` with WPA2, and the router reaches the Internet through `bnw0` (4 of 4
   pings). The other network has 192.168.1.x too, with its gateway at .254; the
   two /25 routes of `dhcpcd-hook` cover that.
-- Not tried yet: a phone on `bnw1`, speed, loss and return of the other network.
+- A phone on `bnw1`: WPA2, 802.11n, an address, Internet. UDP from the cable to
+  the phone, so only the hop through `bnw1`: 14.9, 13.4 and 20.5 Mb/s in runs of
+  4 s, against 46 to 50 as a plain access point on channel 6. Channel 11 has
+  five or more other networks here; whether that alone explains it is not known.
+  No transmit timeout.
+- Frames sent by `bnw1` were counted on `bnw0`. Fixed for #105.
+- #105 (26 December) has the three fixes; built and tested on the computer, not
+  in flash.
+- Not tried yet: speed through both hops, a restart with the repeater on, loss
+  and return of the other network.

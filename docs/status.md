@@ -137,7 +137,7 @@ In this order (decided 24 December 2026).
 2. **Repeater:** client of one network and access point at the same time. One
    radio, so both sit on the channel of the other network and share the air:
    about half the speed. Written in #104, which is in flash and starts; **both
-   roles run at once**, not yet with a client: see
+   roles run at once**, and a phone has Internet through it: see
    [wifi-repeater.md](wifi-repeater.md). With a second
    access point on a LAN port, the client mode should already do the same job
    without that loss (not tested).
