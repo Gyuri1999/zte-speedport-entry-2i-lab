@@ -283,9 +283,32 @@ Bluetooth off on the phone, one run each (answers; signal -27 to -43 dBm):
 
 The bursts are still there, so Bluetooth is not the main cause. The better
 numbers prove little: single runs, and the phone had joined again in between.
-The signal is strong, so weak reception is not the reason either. Next:
-another device in the phone's place, then the same kernel started through the
-stock Linux, as on 6 December when it lost few frames.
+The signal is strong, so weak reception is not the reason either.
+
+Phone and computer (Mac, -37 dBm, noise -86 dBm) on the Wi-Fi, pinged at the
+same time, 100 each, no retries, two rounds:
+
+| Test | Phone | Mac |
+|---|---|---|
+| 11g 24 Mb/s, 1400 bytes | 42, 38 | 44, 45 |
+| 11g 24 Mb/s, 56 bytes | 65, 60 | 56, 60 |
+| MCS 0, 1400 bytes | 47, 30 | 82, 92 |
+| MCS 4, 1400 bytes | 58, 32 | 67, 35 |
+| MCS 7, 1400 bytes | 36, 33 | 14, 4 |
+
+Both lose, so it is not the phone. They lose at different moments (correlation
+-0.14 to 0.24), which speaks against one interferer or a transmitter that
+stops for both, and for a transmitted signal that is only just good enough.
+Not proven. Next: the same kernel started through the stock Linux, as on 6
+December when it lost few frames, and the PHY registers of both starts
+compared.
+
+A first run gave the Mac 100 of 100 in every test: wrong, it went over the
+cable. Its cable and its Wi-Fi had the same address, 192.168.1.100. For the
+table the Wi-Fi address was fixed with `arp -s`, and the cable's packet counter
+stood still. Reason: `spdhcpd` keeps its leases in `/tmp`, so they are lost at a
+restart, and it does not check whether an address is in use before it gives it
+to a new client. To be fixed: probe the address first.
 
 At the first start of #93 `spdhcpd` ended with ENOMEM from `getifaddrs()`, and
 no client got an address. It tries again now (NetBSD be4aad438, not in flash
