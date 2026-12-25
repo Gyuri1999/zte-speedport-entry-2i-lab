@@ -1,6 +1,6 @@
 # Wi-Fi repeater
 
-State on 25 December 2026: written. #104 is in flash, starts, and has `bnw1`.
+State on 26 December 2026: written. #105 is in flash, starts, and has `bnw1`.
 Step 1 of the test below is done: the normal access point works as before (phone
 connected, UDP to it 46.3, 49.2 and 50.1 Mb/s in three runs of 4 s, no transmit
 timeout). The repeater
@@ -72,7 +72,8 @@ Read from the microcode in use (ucode30 784.2), not measured:
   five or more other networks here; whether that alone explains it is not known.
   No transmit timeout.
 - Frames sent by `bnw1` were counted on `bnw0`. Fixed for #105.
-- #105 (26 December) has the three fixes; built and tested on the computer, not
-  in flash.
-- Not tried yet: speed through both hops, a restart with the repeater on, loss
-  and return of the other network.
+- #105 (26 December) has the three fixes and is in flash. After the restart the
+  repeater came up by itself: `bnw0` got its address and `bnw1` was on the air
+  on channel 11, with nothing done by hand.
+- Not tried yet: speed through both hops, saving the Wi-Fi settings again on
+  #105, loss and return of the other network.
