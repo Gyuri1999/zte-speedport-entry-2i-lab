@@ -151,7 +151,8 @@ settled at MCS 0, the worst choice in such air. Kernel #91 instead tries the
 neighbour rates with every 16th frame and takes the one with the best product
 of speed and success. `python3 tools/test_htrate.py /path/to/netbsd/src` runs it
 against made-up channels. #91 is in flash and
-starts; this part is not yet tested with a phone.
+starts; with a phone it moved to MCS 5 and 6
+by itself, 74 % acknowledged at the first try.
 
 25 December, #91 with interrupts at 11g rates, the phone touching the router
 (-17 to -28 dBm): 2.9, 0.0 and 0.6 Mb/s, 22 % of the pings lost. So signal is
@@ -160,3 +161,21 @@ a 10 Gb/s USB 3 hub with an SSD and the Ethernet adapter at the computer (USB 3
 is a known source of noise at 2.4 GHz; the computer measures -75 dBm noise
 there and -90 at 5 GHz). Next: router and phone 2 m from each other and from
 the hub.
+
+Same day, phone joined with 802.11n, signal -26 to -34 dBm, UDP: automatic
+rate 2.2, 2.5 and 5.4 Mb/s, 11g rates 4.1, MCS 0 1.7. In the 5.4 Mb/s run MCS 6
+had 79 % at the first try, so retries are not the main loss any more. Fixed at
+MCS 6 with a full queue, by payload size:
+
+| Bytes | Frames a second | Time for a frame |
+|---|---|---|
+| 60 | 1105, 1148 | 0.9 ms |
+| 600 | 768 | 1.3 ms |
+| 1400 | 517, 538 | 1.9 ms |
+
+Every frame costs about 0.9 ms before its first byte; 0.2 to 0.4 ms would be
+normal. The transmitter waits. To be checked: whether the medium looks busy to
+the chip, and the backoff parameters (Linux sets the EDCF bit in `0x688` and in
+the host flags explicitly, this driver does not). Kernel #92 (built, not in
+flash) can read and change these while it runs: `hw.bnw0.reg`, `regval`,
+`ifsstat`.
