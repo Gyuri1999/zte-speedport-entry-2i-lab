@@ -72,7 +72,7 @@ The last line is close to what 802.11g can carry, at about half the CPU.
 |---|---|
 | VDSL / ADSL | closed vendor firmware |
 | Telephone ports | not attempted |
-| 802.11n | [first two steps written](docs/wifi-11n.md), not yet run on the router |
+| 802.11n | [works, about 25 Mb/s](docs/wifi-11n.md); A-MPDU transmission written, not yet run on the router |
 | USB | not attempted; the board has no known connector |
 | Second CPU thread | parked |
 

@@ -120,9 +120,9 @@ technician tools, settings in flash across a power cycle.
 
 In this order (decided 24 December 2026).
 
-1. **802.11n** ([plan and state](wifi-11n.md); steps 1 and 2 are written, not
-   yet run on the router). Now 802.11g: 54 Mb/s on the air, 12-14 Mbit/s measured with
-   TCP. The chip can do two streams, in theory 144 Mb/s in a 20 MHz channel and
+1. **802.11n** ([plan and state](wifi-11n.md); steps 1 and 2 work,
+   about 25 Mb/s with UDP; step 3, A-MPDU transmission, is in #101, which is built but
+   not in flash). Before, with 802.11g: 12-14 Mbit/s measured with TCP. The chip can do two streams, in theory 144 Mb/s in a 20 MHz channel and
    300 Mb/s in 40 MHz; the Ethernet ports are 100 Mbit/s. The `net80211` in
    use has no HT, so this is a large job:
    - HT information elements and negotiation in `net80211`, WMM;

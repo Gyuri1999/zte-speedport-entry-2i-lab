@@ -1,5 +1,10 @@
 # 802.11n: plan and state
 
+State on 25 December 2026: **steps 1 and 2 work from flash with kernel #100, on
+by default, about 25 Mb/s to a phone near by. Step 3, A-MPDU transmission, is written
+and builds (#101), and is off at first; it has not run on the router yet.** What
+follows is how it came to this, in the order it happened.
+
 State on 24 December 2026: **steps 1 and 2 are written and build (kernel #86),
 and their parts were tested on a computer. #86 starts from flash on the router
 with 802.11n on, but it is not usable yet** (24 December 2026): a phone joins
@@ -35,9 +40,9 @@ repository.
 
 | Step | What | State |
 | --- | --- | --- |
-| 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | on the router: works with software encryption (`httest=2`), not with the chip's |
+| 1 | WMM, HT negotiation, MCS 0-7 (one stream, 20 MHz), A-MSDU reception | works, encrypted by the chip (since #88) |
 | 2 | A-MPDU reception: Block ACK agreement, reordering | on the router: agreed and frames in order; speed not measured |
-| 3 | A-MPDU transmission; the largest gain for downloads | not started |
+| 3 | A-MPDU transmission; the largest gain for downloads | written and tested on a computer (#101), not on the router |
 | 4 | two streams, MCS 8-15 | not started |
 | 5 | 40 MHz, as an option | not started |
 
@@ -482,3 +487,40 @@ finds the best rate, but takes some seconds of traffic to climb. Left as it is.
 
 One frame at a time, with its own preamble, back-off and acknowledgement, does not
 allow much more than this at MCS 7. More needs A-MPDU transmit.
+
+## Step 3: A-MPDU transmission (#101, not on the router yet)
+
+What the microcode (ucode30_mimo, disassembled) does with a run of frames, read
+from its code; it agrees with what `brcmsmac` expects:
+
+- Bits 9 and 10 of the first header word mark first (1), middle (2) and last (3).
+- Byte 51 is the number of empty delimiters after the frame.
+- The length for the delimiter and for the encryption comes from the fallback PLCP
+  header of each frame. The main PLCP header of the first has the whole length.
+- It never sends an A-MPDU again by itself. It writes one status with the cookie
+  of the first frame and, if a Block Ack came, a second one with the rest of the
+  bitmap.
+- If the next frame is not in the FIFO in time, it cuts the A-MPDU short.
+
+`net80211` got the action frames for the sender's side, and management and non-QoS
+frames now have a sequence counter of their own; they shared the one of
+TID 0, which would leave holes in the window.
+
+The driver (`if_bnw.c`):
+
+- One agreement for each station, for best effort (TID 0). Other classes go out one by one.
+- Window of 64 frames. A frame stays in memory until it is acknowledged, is sent
+  up to 10 times, and then a Block Ack Request moves the station on.
+- At most 32 frames, 4 ms on the air and what the station takes. Up to two A-MPDUs in the ring.
+- The rate control counts the frames that the Block Ack confirms.
+- After a transmit timeout it turns itself off.
+
+`hw.bnw0.ampdutx` is the most frames in one A-MPDU; **0, the value after a start,
+is off**. `hw.bnw0.batxstats` has the counters. The agreement is asked for within
+about two seconds of traffic.
+
+`tools/test_ampdutx.py` runs the driver's code against a chip and a station made in
+software: 1000 runs with up to 40 % loss, lost Block Acks, underflow, sleeping
+stations and new keys. Everything arrives once and in order, or is counted as
+lost. Six faults put in on purpose were all found. It cannot show that the real
+chip reads the headers as the disassembly suggests.

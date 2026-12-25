@@ -185,6 +185,7 @@ typedef uint8_t u_int8_t; typedef uint16_t u_int16_t; typedef uint32_t u_int32_t
 #define IEEE80211_ADDR_EQ(a, b) (memcmp(a, b, 6) == 0)
 ''' + ''.join(map(header, '''ieee80211_frame ieee80211_qosframe
 ieee80211_frame_bar ieee80211_action_addba_req ieee80211_action_delba
+ieee80211_action_addba_resp IEEE80211_ACTION_ADDBA_RESP
 IEEE80211_FC0_VERSION_MASK IEEE80211_FC0_VERSION_0 IEEE80211_FC0_TYPE_MASK
 IEEE80211_FC0_TYPE_DATA IEEE80211_FC0_SUBTYPE_QOS IEEE80211_FC0_SUBTYPE_NODATA
 IEEE80211_FC1_DIR_MASK IEEE80211_FC1_DIR_DSTODS IEEE80211_FC1_MORE_FRAG
@@ -198,10 +199,14 @@ IEEE80211_ACTION_DELBA IEEE80211_DELBA_TID_S IEEE80211_DELBA_INITIATOR
 struct mbuf { uint8_t *m_data; int m_len, id; };
 struct ieee80211_rx_ba;
 struct callout { int on; };
-struct ieee80211_node { int ni_flags, ni_associd;
+struct ieee80211com;
+struct ieee80211_node { int ni_flags, ni_associd; struct ieee80211com *ni_ic;
     struct ieee80211_rx_ba *ni_rxba[8]; };
 struct ieee80211com { struct ieee80211_node *ic_bss; uint8_t ic_myaddr[6];
     int ic_ba_rxwin; struct callout ic_ba_ch; struct ieee80211_node *ic_sta;
+    void (*ic_ba_tx_resp)(struct ieee80211_node *, int, int, int, int);
+    void (*ic_ba_tx_stop)(struct ieee80211_node *, int);
+    void (*ic_ba_tx_newkey)(struct ieee80211_node *);
     struct { unsigned bs_agreed, bs_declined, bs_inorder, bs_held, bs_gap,
     bs_beyond, bs_old, bs_dup, bs_restart, bs_bar; } ic_ba_stats; };
 static int hz = 100, now = 0x7ffffff0, live, status, win, nout, out[1 << 20];
@@ -255,6 +260,12 @@ static void bar(int ssn) { struct mbuf *m = mk(20); m->m_data[0] = 0x84;
 static void tick(int n) { now = (int)((unsigned)now + n);
     if (ic.ic_ba_ch.on) { ic.ic_ba_ch.on = 0; ba_age(&ic); } }
 
+static int txr[4], txstop = -9, txkey;
+static void tx_resp(struct ieee80211_node *n, int t, int d, int s, int w)
+    { txr[0] = t; txr[1] = d; txr[2] = s; txr[3] = w; }
+static void tx_stop(struct ieee80211_node *n, int t) { txstop = t; }
+static void tx_newkey(struct ieee80211_node *n) { txkey++; }
+
 /* loss per thousand; up: the sender gives up after so many tries */
 static void simulate(int seed, int loss, int giveup, int total) {
 	static int tries[1 << 20]; static char acked[1 << 20];
@@ -287,6 +298,7 @@ static void simulate(int seed, int loss, int giveup, int total) {
 }
 int main(void) {
 	sta.ni_flags = IEEE80211_NODE_HT; sta.ni_associd = 1; ic.ic_sta = &sta;
+	sta.ni_ic = bss.ni_ic = &ic;
 	for (int s = 0; s < 400; s++) { srandom(s);
 		simulate(s, s % 5 * 100, s % 3 ? 1000 : 3, 20000); }
 	assert(ic.ic_ba_stats.bs_restart == 0);
@@ -318,6 +330,20 @@ int main(void) {
 	nout = 0; addba(2, 10); for (int i = 11; i < 20; i++) in(i);
 	leave_at = 3; in(10); assert(nout == 3 && live == 0 && !sta.ni_rxba[0]);
 	leave_at = -1;
+	/* what the driver hears about its own agreements */
+	ic.ic_ba_tx_resp = tx_resp; ic.ic_ba_tx_stop = tx_stop;
+	ic.ic_ba_tx_newkey = tx_newkey;
+	action("\3\1\7\0\0\2\20\0\0", 9);	/* agreed: 64 frames */
+	assert(txr[0] == 0 && txr[1] == 7 && txr[2] == 0 && txr[3] == 64);
+	action("\3\1\10\45\0\26\4\0\0", 9);	/* refused, TID 5, 16 */
+	assert(txr[0] == 5 && txr[1] == 8 && txr[2] == 1 && txr[3] == 16);
+	action("\3\1\11\0\0\0\20\0\0", 9);	/* delayed: as refused */
+	assert(txr[1] == 9 && txr[2] == 1);
+	action("\3\1\12\0\0\2\20\0", 8); assert(txr[1] == 9);	/* cut */
+	action("\3\2\0\10\0\0", 6); assert(txstop == -9);	/* its own */
+	action("\3\2\0\0\0\0", 6); assert(txstop == 0);	/* ours */
+	ieee80211_ba_newkey(&sta); assert(txkey == 1);
+	ieee80211_ba_stop_all(&sta); assert(txstop == -1);
 	/* anything at all */
 	for (int i = 0; i < 2000000; i++) {
 		if (nout > 1 << 19) nout = 0;
