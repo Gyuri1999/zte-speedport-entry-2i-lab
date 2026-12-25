@@ -3,7 +3,8 @@
 State on 25 December 2026: written. #104 is in flash, starts, and has `bnw1`.
 Step 1 of the test below is done: the normal access point works as before (phone
 connected, UDP to it 46.3, 49.2 and 50.1 Mb/s in three runs of 4 s, no transmit
-timeout). The repeater has not been switched on yet.
+timeout). The repeater
+connects and transmits, see Results; no client has used it yet.
 
 ## Can the chip do both roles?
 
@@ -55,4 +56,13 @@ Read from the microcode in use (ucode30 784.2), not measured:
   set. `ifconfig bnw0 -chan` by hand: 14 or more networks on channels 1 to 11.
   Fixed in `rc.router` for the next version. In #104 it happens only when
   changing over from the access point without a restart.
-- Not associated yet: the name that was typed is not on the air here.
+- Same day, second try with the right name: `bnw0` was left down after saving
+  the settings again, so every scan of wpa_supplicant failed. `ifconfig bnw0 up`
+  by hand; fixed in `rc.router` for the next version. The cause in the order of
+  the steps is not pinned down.
+- Then both roles worked at once: `bnw0` associated with WPA2 on channel 11,
+  "bnw1: on the air, channel 11", a computer next to it sees the network of
+  `bnw1` with WPA2, and the router reaches the Internet through `bnw0` (4 of 4
+  pings). The other network has 192.168.1.x too, with its gateway at .254; the
+  two /25 routes of `dhcpcd-hook` cover that.
+- Not tried yet: a phone on `bnw1`, speed, loss and return of the other network.
