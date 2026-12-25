@@ -445,3 +445,28 @@ through the stock Linux (88 88 88 87, 87 78 88 96): so the stock driver had left
 them there, and ours now finds the same. Chain 1 needs a large correction
 (ff6c = -148). `txcal=0` puts the LO registers back to 88. The calibration is
 still off after a start; the effect on losses is not measured yet.
+
+### The calibration removes most of the losses
+
+Phone at -34 / -33 dBm, #99 from flash. Share of MCS 7 frames of 1400 B that got
+through at the first try (`tools/wifi_acks.py 01010101`), calibration off and on in turn:
+
+| | off | on |
+|---|---|---|
+| chain 0 | 58, 53, 45, 66 % | 70, 62, 75, 55 % |
+| chain 1 | 44, 42, 41, 49 % | 88, 90, 88, 88 % |
+
+Chain 1 is clear in all four rounds; chain 0 gains at most a little, the ranges overlap.
+
+UDP to the phone, both chains, 40 Mb/s offered, 4 s each, two rounds:
+
+| | off | on |
+|---|---|---|
+| MCS 7 | 8.5, 7.0 Mb/s | 25.6, 27.7 Mb/s |
+| rate control | 21.3, 22.3 Mb/s | 21.9, 24.7 Mb/s |
+
+So the rate control now stays too low (MCS 5 and 6, MCS 7 would be faster).
+
+#100 runs the calibration when the network starts on a new channel, and turns
+802.11n on by default. Built, not yet run on the router. It does not calibrate
+again as the chip warms up.
