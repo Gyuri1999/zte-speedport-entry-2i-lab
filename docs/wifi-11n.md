@@ -250,9 +250,9 @@ retries, phone still):
 
 | Chains | MCS 4 | MCS 7 |
 |---|---|---|
-| 0 only | 23, 16 | 29, 32, 31 |
-| 1 only | 39, 38 | 56, 54, 52 |
-| both, same signal | 86, 62 | 43, 42, 40 |
+| 0 only | 23, 16, 23 | 29, 32, 31 |
+| 1 only | 39, 38, 33 | 56, 54, 52 |
+| both, same signal | 86, 62, 48 | 43, 42, 40 |
 | both, CDD | 6, 12, 13 | 1, 5, 4 |
 
 Both chains receive the phone about equally (-24 to -35 dBm), so no antenna
