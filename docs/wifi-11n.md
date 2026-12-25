@@ -370,3 +370,38 @@ does not bring back the LO values from before.
 After the start from flash the LO registers were all 88 (started through Linux:
 88 87 88 87 87 78 88 96). This does not prove much: the calibration had set
 them to 88 before the restart, and the power had not been off in between.
+
+## #97 from flash, and why the calibration gave zero (25 December 2026)
+
+One run of the loss test after the start from flash (phone, retries off, of 100):
+
+| | chain 0 | chain 1 |
+|---|---|---|
+| 11g 24 Mb/s, 1400 B | 99 | 100 |
+| MCS 0, 1400 B | 100 | - |
+| MCS 7, 1400 B | 34 | 20 |
+| MCS 7, 56 B | 93 | 54 |
+
+Much better than the earlier starts from flash, with the LO registers at 88. So
+"from flash" and "through Linux" is not a clean comparison: this was a restart
+without a power cut, and the signal was strong (-24 to -32 dBm). Only MCS 7
+still loses frames. The not working calibration changed nothing (six rounds,
+chain 0 MCS 7 51-72, chain 1 35-47, with and without).
+
+UDP from the computer to the phone, retries on, 40 Mb/s offered (3 to 5 s each):
+rate control 14.6, 14.3, 20.9, 16.5 Mb/s; MCS 4 19.0, 15.8, 20.5; MCS 5 15.8, 16.9;
+MCS 6 18.0, 13.0; MCS 7 8.1; 11g 24 Mb/s 11.7. The runs differ too much to rank
+MCS 4, 5 and 6. The rate control is not worse than the best fixed rate, within that.
+
+The calibration in Linux b43 can not work, for four reasons in `phy_n.c`, found
+by reading and by comparing with brcmsmac (the last one from the b43 code and
+the order the results are used in, brcmsmac's text for it was not read in full):
+
+1. the tone's angle is kept in 16 bits, and 45 degrees in 16.16 fixed point is 0 there;
+2. `cordic_calc_iq()` takes degrees, it is given fixed point;
+3. `samples[i].i & 0x3FF << 10` shifts the mask, not the value;
+4. the result at table 15 offset 96 is overwritten instead of copied to offset 80.
+
+With 1 to 3 the tone is 160 words of zero (checked with a test program on the
+computer); corrected it is a clean 2.5 MHz tone. Corrected in #98, built, not
+yet run on the router. The calibration is still off after a start there.
