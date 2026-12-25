@@ -426,3 +426,22 @@ whole blocks were 0 of 100, with and without calibration, while 10 of 10 pings
 with retries came back right after. The reason is not known. `tools/wifi_acks.py` counts
 the frames the phone acknowledges instead; no result yet, the phone had left
 the network (cause not known) before it ran.
+
+### #99: the calibration works
+
+#99 written to slot 1 (read back the same), starts from flash. Five
+calibrations in a row, table 15 offsets 80-83 and 85-86, and the LO registers:
+
+| run | I/Q chain 0 | I/Q chain 1 | 85, 86 | LO |
+|---|---|---|---|---|
+| 1 | 0027 001d | ff6c 0028 | 0000 0000 | 88 88 88 87 88 78 88 96 |
+| 2 | 0025 001d | ff6c 0028 | 0000 0100 | 88 88 88 87 88 78 88 96 |
+| 3 | 0028 0018 | ff6c 0028 | 00ff ff00 | 88 88 88 87 87 78 88 96 |
+| 4 | 0024 001b | ff6c 0028 | 0000 0000 | 88 88 88 87 88 78 88 96 |
+| 5 | 0027 001b | ff69 0028 | 0000 0100 | 88 88 88 87 88 78 88 96 |
+
+The values repeat within a few steps, and the LO registers are those read after a start
+through the stock Linux (88 88 88 87, 87 78 88 96): so the stock driver had left
+them there, and ours now finds the same. Chain 1 needs a large correction
+(ff6c = -148). `txcal=0` puts the LO registers back to 88. The calibration is
+still off after a start; the effect on losses is not measured yet.
