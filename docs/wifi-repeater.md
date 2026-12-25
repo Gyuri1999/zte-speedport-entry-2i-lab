@@ -76,7 +76,7 @@ Read from the microcode in use (ucode30 784.2), not measured:
   repeater came up by itself: `bnw0` got its address and `bnw1` was on the air
   on channel 11, with nothing done by hand.
 - #105: a phone has Internet through the repeater after the restart too.
-- Open: the phone answered 6 of 6 pings from the cable, but some minutes later
+- The phone answered 6 of 6 pings from the cable, but some minutes later
   none of 60 and none of 10. Not known yet whether it was asleep, had left, or
   whether frames for a sleeping station get lost next to the station role.
   Later the same day `bnw1` had received nothing for some 12 minutes; when the
@@ -84,8 +84,10 @@ Read from the microcode in use (ucode30 784.2), not measured:
   of the router. So reception was not stuck. The phone had left for another
   network by itself and was put back by hand. Why it left is not known: it knows
   the home network too and may simply have preferred it. Back on `bnw1`, 58 of
-  60 pings in a minute, 278 ms on average. A test with a sleeping phone that
-  stays on `bnw1` is still to be done.
+  60 pings in a minute, 278 ms on average.
+- Sleeping phone, screen off, automatic joining of the home network off: one
+  ping every 5 s for 8 minutes, 96 of 96 answered, 331 ms on average, 943 at
+  most. Frames for a sleeping station get through next to the station role.
 - The page adds received and transmitted errors of an interface, so its "err"
   says nothing about loss on the air by itself. `bnw1` is reported without a
   link although it is on the air; only the number in the status is wrong.
