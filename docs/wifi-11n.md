@@ -152,3 +152,11 @@ neighbour rates with every 16th frame and takes the one with the best product
 of speed and success. `python3 tools/test_htrate.py /path/to/netbsd/src` runs it
 against made-up channels. #91 is in flash and
 starts; this part is not yet tested with a phone.
+
+25 December, #91 with interrupts at 11g rates, the phone touching the router
+(-17 to -28 dBm): 2.9, 0.0 and 0.6 Mb/s, 22 % of the pings lost. So signal is
+not what is missing. Two suspects, neither tested: the phone was too near, and
+a 10 Gb/s USB 3 hub with an SSD and the Ethernet adapter at the computer (USB 3
+is a known source of noise at 2.4 GHz; the computer measures -75 dBm noise
+there and -90 at 5 GHz). Next: router and phone 2 m from each other and from
+the hub.
