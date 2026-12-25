@@ -324,5 +324,38 @@ suspended first, as Linux does. #95 has `hw.bnw0.phydump`, which suspends the
 MAC and reads only what the driver has read before: to compare a start from
 flash with a start through the stock Linux.
 
+### Start through the stock Linux: fewer losses
+
+#95 started from RAM through the stock Linux, Bluetooth off, one full run,
+against the last run started from flash (answers of 100):
+
+| Test | From flash | Through Linux |
+|---|---|---|
+| chain 1, MCS 7, 1400 bytes | 18 | 74 |
+| chain 1, MCS 7, 56 bytes | 27 | 78 |
+| chain 0, MCS 7, 1400 bytes | 12 | 32 |
+| chain 0, MCS 0, 1400 bytes | 24 | 33 |
+| chain 0, MCS 0, 56 bytes | 86 | 85 |
+| chain 0, 11g 24 Mb/s | 3 | 66 |
+| chain 1, 11g 24 Mb/s | 64 | 89 |
+| both, same signal, 11g 24 Mb/s | 62 | 70 |
+
+In a second run the phone did not answer at all, also not with the normal
+retries: it had gone away, so that run does not count and the table is one run.
+
+Why, as far as known: `b43_phy_initn()` of Linux never runs the transmit I/Q
+and LO calibration (`perical` is 2, and that branch is only a comment). In
+#95 the coefficients (table 15, 80 to 86) were all 0. The radio's LO registers
+(0x171-0x174 and 0x191-0x194), which our driver never writes, were 88 88 88 87
+and 87 78 88 96: probably left by the stock driver. That would explain the
+difference; not proven until the same registers are read after a start from
+flash. #96 has the calibration as `hw.bnw0.txcal` (1 = run, 0 = take out).
+
+`hw.bnw0.phydump` of #95 stopped the kernel: PHY register 0x00a gives a bus
+error (so do 0x002, 0x003, 0x088 to 0x08a, 0x08d, 0x08e, 0x098 and 0x099).
+#96 leaves out 0x00a. The registers were read through ddb instead, which survives bus errors:
+halfword at 0xc475c3fe = PHY address, 0xc475c3fc = data, 0xc475c3f4 and
+0xc475c3f8 the same for the radio (`logs/regs/phy-stockstart-*.txt`).
+
 25 December 2026, 15:02: block 425 erased with `return_to_stock.py` for that
 comparison. The router starts the stock firmware until slot 1 is written again.

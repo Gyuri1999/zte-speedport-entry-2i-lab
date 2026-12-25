@@ -39,6 +39,8 @@ def main():
     ap.add_argument("--inject", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "logs", "serial.in"),
         help="FIFO whose lines are typed on the console")
+    ap.add_argument("--cr-delay", type=float, default=0.3,
+                    help="seconds to wait after each injected line")
     a = ap.parse_args()
 
     s = serial.Serial()
@@ -78,7 +80,7 @@ def main():
                 if ch == b"\n":
                     ch = b"\r"
                 s.write(ch)
-                time.sleep(0.3 if ch == b"\r" else 0.002)
+                time.sleep(a.cr_delay if ch == b"\r" else 0.002)
             if s.fileno() in r:
                 data = s.read(4096)
                 if data:
