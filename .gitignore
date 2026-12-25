@@ -17,6 +17,9 @@ loader/tftp/
 *.o
 *.elf
 *.ko
+# Update files: they hold the Wi-Fi firmware
+updates/
+*.spfw
 # Third-party tool with its own repository (commit in MANIFEST.txt)
 tools/zte-config-utility/
 # Local

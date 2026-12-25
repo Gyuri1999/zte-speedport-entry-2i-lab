@@ -555,3 +555,6 @@ arrived before sending again. Also not known: why 3 % of the Block Acks are miss
 in bulk traffic and 5 to 13 % in the ping test.
 
 Not measured yet: TCP.
+
+#102 starts with `ampdutx` 32. It is built, and the running #101 accepts the file
+(`spupdate check`). It is meant to be the first update through the page.
