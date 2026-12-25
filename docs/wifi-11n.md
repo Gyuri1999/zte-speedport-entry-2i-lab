@@ -150,4 +150,5 @@ AMRR goes down when more than a third of the frames need a retry, so it
 settled at MCS 0, the worst choice in such air. Kernel #91 instead tries the
 neighbour rates with every 16th frame and takes the one with the best product
 of speed and success. `python3 tools/test_htrate.py /path/to/netbsd/src` runs it
-against made-up channels. **#91 is built, not yet run on the router.**
+against made-up channels. #91 is in flash and
+starts; this part is not yet tested with a phone.

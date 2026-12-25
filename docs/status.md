@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #88 in flash. The full
+State of 24 December 2026, kernel #91 in flash (25 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -25,7 +25,7 @@ the first interrupt at once.
 
 Right after that the phone stopped answering pings, but this was its signal:
 next to the router it answered 93, 100 and 100 of 100 with the interrupts on.
-#91 has the fix and is built, not in flash; it also has
+#91, in flash, has the fix: the first interrupt comes 5.7 s after the start. It also has
 `hw.bnw0.rxdbm`, the signal of the last frame from a station.
 
 ## Network after CFE: solved in kernel #82
