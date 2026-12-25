@@ -316,3 +316,13 @@ yet; until then `sh /etc/rc.router dhcp`).
 
 Do not read core registers that do not exist (0x54e): bus error,
 the kernel stops in ddb.
+
+The same happened with PHY registers: reading 0x000 to 0x3ff one by one
+through 0x3fc/0x3fe, with the MAC running, stopped #93 with a bus error.
+Which register it was is not known; it may also be that the MAC must be
+suspended first, as Linux does. #95 has `hw.bnw0.phydump`, which suspends the
+MAC and reads only what the driver has read before: to compare a start from
+flash with a start through the stock Linux.
+
+25 December 2026, 15:02: block 425 erased with `return_to_stock.py` for that
+comparison. The router starts the stock firmware until slot 1 is written again.
