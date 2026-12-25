@@ -468,5 +468,7 @@ UDP to the phone, both chains, 40 Mb/s offered, 4 s each, two rounds:
 So the rate control now stays too low (MCS 5 and 6, MCS 7 would be faster).
 
 #100 runs the calibration when the network starts on a new channel, and turns
-802.11n on by default. Built, not yet run on the router. It does not calibrate
-again as the chip warms up.
+802.11n on by default. It does not calibrate again as the chip warms up.
+Written to slot 1 (read back the same) and started from flash: calibrated by
+itself 5.6 s after the start (0027 0019 ff6b 0028, LO 88 88 88 87 88 78 88 96),
+`ht` 1, `txant` 3, `spdhcpd` running. Speed with it not measured yet.
