@@ -81,6 +81,9 @@ leaves, the fault appears; set again, it is gone.
   network held the file byte for byte and passed the boot checks, and the
   router started the new version by itself; the web interface answered about
   40 s after `reboot`. WAN and access point came up.
+- #103 is built with the new dashboard (themes Αιγαίο and Τερματικό, light/dark
+  choice, summary, traffic map for phones). Tested with the mock server and
+  accepted by `spupdate check`; not in flash yet.
 - Through the page for real (25 December 2026): the user put #102 over #101 with
   a browser. Slot 1 read back held the file and passed the boot checks, and the
   router came up with #102, Wi-Fi and settings included.
