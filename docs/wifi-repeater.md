@@ -47,3 +47,12 @@ Read from the microcode in use (ucode30 784.2), not measured:
 3. A phone joins `bnw1`, gets an address and has Internet.
 4. Speed; then half an hour without a transmit timeout.
 5. The other network off and on: `bnw1` comes back.
+
+## Results
+
+- 25 December 2026, #104, repeater switched on in the page: `bnw0` found only
+  networks on channel 6. The channel set while it was the access point stayed
+  set. `ifconfig bnw0 -chan` by hand: 14 or more networks on channels 1 to 11.
+  Fixed in `rc.router` for the next version. In #104 it happens only when
+  changing over from the access point without a restart.
+- Not associated yet: the name that was typed is not on the air here.
