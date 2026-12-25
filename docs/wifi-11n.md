@@ -405,3 +405,24 @@ the order the results are used in, brcmsmac's text for it was not read in full):
 With 1 to 3 the tone is 160 words of zero (checked with a test program on the
 computer); corrected it is a clean 2.5 MHz tone. Corrected in #98, built, not
 yet run on the router. The calibration is still off after a start there.
+
+### #98 on the router: not zero any more, but random
+
+#98 written to slot 1 (read back the same), starts from flash. The calibration
+now gives coefficients, other ones each time (fff6 0002, 0908, fff8 000c,
+fcfe, f202, fffa, 0007 fffe, 0408 ...), so they are noise. Two more faults, found by
+reading the whole of brcmsmac's `wlc_phy_cal_txiqlo_nphy()`:
+
+5. b43 leaves the wait loop while the busy bits (0xc000 of register 0x0c0) are
+   set, it should leave when they are clear: it never waits for a command;
+6. b43 never sets `txcal_bbmult`, so the ladder of tone levels is all zero.
+   brcmsmac also chooses a gain first (`wlc_phy_precal_txgain_nphy()`).
+
+Item 4 above is confirmed by the same function. All corrected in #99: built, not yet
+run on the router.
+
+The loss test with ping is no good for comparing the calibration: with retries off
+whole blocks were 0 of 100, with and without calibration, while 10 of 10 pings
+with retries came back right after. The reason is not known. `tools/wifi_acks.py` counts
+the frames the phone acknowledges instead; no result yet, the phone had left
+the network (cause not known) before it ran.
