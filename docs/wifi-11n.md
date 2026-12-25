@@ -182,3 +182,20 @@ can read and change these while it runs: `hw.bnw0.reg`, `regval`,
 
 First look with #92, no traffic: the medium is busy in 2 to 10 % of the
 samples; CWmin 15, CWmax 1023, slot 9 us, EDCF off. Nothing wrong there.
+
+With #92 and the phone, 25 December:
+
+- With the retry limits at 1, pings lost: 56 bytes 20 % at MCS 6 and 16 % at
+  MCS 0; 1400 bytes 45 % and 46 %. With the normal limits 0 to 1 of 250. The
+  contention window was seen at 255: several failures in a row. That is the
+  waiting time; CWmin 3 raised the frame rate but not the delivery.
+- No transmit FIFO underflow. 700 to 1000 false carrier detections a second
+  (`rxcrsglitch`), also without the phone.
+- On 6 December, started from the stock Linux, #44 sent 1930 frames a second
+  at 54 Mb/s with 4 % retries.
+- The chip's PMU, regulator and PLL registers are the same after both ways to
+  start, so the boot path does not explain it there.
+
+Next: the same test, run by the router alone, with the computer's USB 3 hub
+unplugged. Do not read core registers that do not exist (0x54e): bus error,
+the kernel stops in ddb.
