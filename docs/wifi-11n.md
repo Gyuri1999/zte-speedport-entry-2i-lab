@@ -176,7 +176,7 @@ MCS 6 with a full queue, by payload size:
 Every frame costs about 0.9 ms before its first byte; 0.2 to 0.4 ms would be
 normal. The transmitter waits. To be checked: whether the medium looks busy to
 the chip, and the backoff parameters (Linux sets the EDCF bit in `0x688` and in
-the host flags explicitly, this driver does not). Kernel #92, in flash,
+the host flags explicitly, this driver does not). Kernel #92
 can read and change these while it runs: `hw.bnw0.reg`, `regval`,
 `ifsstat`.
 
@@ -240,11 +240,11 @@ moved, and MCS 7 got 13 replies of 640.
 
 Suspect: data frames went out as the same signal from both antennas
 (`0x00c0`, SISO), which cancels out at some places. Broadcom's driver uses
-cyclic delay diversity with two chains. #93 (built, not in flash yet) sends
+cyclic delay diversity with two chains. #93 (in flash since 25 December) sends
 with CDD and has `hw.bnw0.txant` (1, 2 = one chain, 3 = as before, 4 = CDD),
 `hw.bnw0.txpower`, `rxdbm0` and `rxdbm1`; it applies the power limits, refuses
-unknown core registers and drops console characters with line errors. Not
-tested yet.
+unknown core registers and drops console characters with line errors. Its
+effect on the Wi-Fi is not measured yet.
 
 Do not read core registers that do not exist (0x54e): bus error,
 the kernel stops in ddb.
