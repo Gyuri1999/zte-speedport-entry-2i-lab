@@ -359,5 +359,14 @@ The registers were read through ddb instead, which survives bus errors:
 halfword at 0xc475c3fe = PHY address, 0xc475c3fc = data, 0xc475c3f4 and
 0xc475c3f8 the same for the radio (`logs/regs/phy-stockstart-*.txt`).
 
-25 December 2026, 15:02: block 425 erased with `return_to_stock.py` for that
-comparison. The router starts the stock firmware until slot 1 is written again.
+25 December 2026: block 425 erased at 15:02 with `return_to_stock.py` for that
+comparison; #97 written to slot 1 at 16:27, read back the same, and starts from
+flash. Its `spdhcpd` ran at the first start.
+
+The calibration in #97 runs without an error but does not work yet: the I/Q
+coefficients stay 0, and the LO registers came out as 4c 4c 88 88 6a 6a 88 88
+the first time and all 88 the second time. It is off after a start. `txcal=0`
+does not bring back the LO values from before.
+After the start from flash the LO registers were all 88 (started through Linux:
+88 87 88 87 87 78 88 96). This does not prove much: the calibration had set
+them to 88 before the restart, and the power had not been off in between.
