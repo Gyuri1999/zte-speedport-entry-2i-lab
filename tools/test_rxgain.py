@@ -25,7 +25,7 @@ struct b43_wldev { struct { int rev; struct nphy *n; } phy; void *wl; };
 static u16 P[0x400]; static u8 T[4][0x80]; static int deaf;
 #define b43_current_band(w) 0
 #define b43_is_40mhz(d) 0
-static u16 b43_phy_read(struct b43_wldev *d,u16 r){return P[r];}
+static u16 b43_phy_read(struct b43_wldev *d,u16 r){assert(r!=0x27&&r!=0x3d);return P[r];}
 static void b43_phy_write(struct b43_wldev *d,u16 r,u16 v){P[r]=v;}
 static void b43_phy_set(struct b43_wldev *d,u16 r,u16 v){P[r]|=v;}
 static void b43_phy_maskset(struct b43_wldev *d,u16 r,u16 m,u16 v){P[r]=(P[r]&m)|v;}
@@ -61,7 +61,7 @@ int main(void){
  assert(bnw_nphy_rxset(&d,-1,0x0a,0,false)==-EINVAL&&bnw_nphy_rxset(&d,0,7,0,false)==-EINVAL);
  assert(bnw_nphy_rxset(&d,2,8,0,false)==-EINVAL&&bnw_nphy_rxset(&d,1,0x2a,0,false)==-EINVAL&&bnw_nphy_rxset(&d,4,0x20,0,false)==-EINVAL&&bnw_nphy_rxset(&d,0,8,0x100,false)==-EINVAL);
  assert(bnw_nphy_rxset(&d,-1,0x2c,0x55,true)==0&&!memcmp(P,P0,sizeof P));
- assert(bnw_nphy_rxset(&d,-1,0x2c,0x55,false)==0&&P[0x2c]==0x55&&bnw_nphy_rxset(&d,3,0x29,9,false)==0&&T[3][0x29]==9);
+ assert(bnw_nphy_rxset(&d,-1,0x2c,0x55,false)==0&&P[0x2c]==0x55&&bnw_nphy_rxset(&d,-1,0x27,0,true)==-EINVAL&&bnw_nphy_rxset(&d,3,0x29,9,false)==0&&T[3][0x29]==9);
  assert(bnw_nphy_rxgain(&d,0)==0&&!memcmp(P,P0,sizeof P)&&!memcmp(T,T0,sizeof T));
  d.phy.rev=6;assert(bnw_nphy_rxgain(&d,1)==-EOPNOTSUPP);
  puts(b);puts("all right");return 0;}

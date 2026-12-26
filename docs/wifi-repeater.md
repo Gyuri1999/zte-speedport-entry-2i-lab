@@ -182,9 +182,19 @@ Read from the microcode in use (ucode30 784.2), not measured:
     (two rounds): set 0 7 and 7, set 1 4 and 6. So set 1 hears fewer weak beacons, not
     more; what it does to fast frames is not measured. Set 2 of #109 does not count: it wrote
     0xe8 to 0x2c/0x42 instead of 0x2b/0x41 (my error, also in its test).
-  - #110 (built, computer tests passed, not in flash): set 2 corrected;
+  - #110: set 2 corrected;
     `hw.bnw0.rxset` and tool `rxset` change single values while it runs, for
     example `283=3640,t0.8=9`; only the places that rxgain 0 restores.
+  - **#110 in flash: do not run the tools `radio`, `rxgain` or `rxset` on it.** The
+    router restarts, also with set 0. Left alone it runs. New in #110 was
+    reading PHY registers 0x27 and 0x3d; #109 did the same without them and ran, so
+    they are most likely a bus error like the others in `wifi-11n.md`. (The
+    restart by itself after a panic works.) The message was lost: the message buffer does not
+    survive a restart, not even an ordinary one.
+  - #111 (built, computer tests passed, not in flash): without those two
+    registers; the end of the message buffer is kept at three places in RAM
+    and shown in dmesg as "before>" (`klog`). Whether CFE leaves them alone shows
+    after the first restart from #111.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
