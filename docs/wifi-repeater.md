@@ -156,6 +156,9 @@ Read from the microcode in use (ucode30 784.2), not measured:
     DNS and the repeater mode work; the stall belongs to the reception from the home
     network. That differs in channel (11), signal (about -60 dBm) and access point;
     which of them matters is not known yet.
+  - The same with the phone farther away, about -40 dBm: again 30 of 30 each,
+    5 MB at 11 Mb/s, nearly all at 54 Mb/s. Still 20 dB more than from the home
+    network, so weak signal is not ruled out.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
