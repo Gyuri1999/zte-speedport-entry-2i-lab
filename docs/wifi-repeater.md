@@ -123,17 +123,24 @@ Read from the microcode in use (ucode30 784.2), not measured:
     first 1.5 s after joining arrived, later nearly none.
   - The receive error counter of `bnw0` does not move. It does not count
     duplicates and replays, so those are not excluded.
-  - Likely, not proven: the home access point sends ICMP at a low rate and
-    the rest at a high one that does not get through. The computer reports
-    -66 dBm signal and -76 dBm noise on channel 11.
-  - #107 (built, computer tests pass, **not in flash, not tried**) has the
-    means to tell: `hw.bnw0.starx` (frames by rate, repeated, dropped as
-    duplicate or replay), `WIFI_UPRATE` or "Ταχύτητα λήψης" on the page
-    (leaves high rates out when joining) and the dashboard tool `radio`.
+  - Cause, measured with #107 (`hw.bnw0.starx`, 734 UDP and 739 ICMP frames
+    sent): the fast frames do not get through the air. Received at 6 Mb/s
+    376, 9: 74, 12: 55, 18: 9, 24: 5, 36: 3, 48 and 54: **none**. Dropped by
+    us: 18 duplicates, 0 replays, 0 without key. ICMP is what the access
+    point sends slowly.
+  - `WIFI_UPRATE=24` ("Έως 24 Mb/s") helps, but is **not a cure**: more UDP
+    arrives, then connections still failed 11 of 19 times in 34 s.
+  - Even at 6 Mb/s 62 % of the frames were repeats, at -50 to -69 dBm, which
+    should do for 54 Mb/s. The receiver itself manages high rates: up to
+    MCS 7 was received from the phone in access point mode, on channel 6.
+    Next: is it channel 11 (noise -76 dBm there, seen by the computer)?
+    A neighbour's network on 11 is received at -48 dBm, the home network at
+    -60 dBm. Channel 1 looks best: only weaker networks, the next strong one
+    is on 8. Try the home network there.
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
   come back within 10 minutes; after a restart it did. `ifconfig list scan`
   starts a scan, which leaves the network. #107 answers with the known
-  networks instead. Why it did not join again is open.
+  networks instead (tried: the uplink stays up and the list is complete). Why it did not join again is open.
 - An air capture with the computer does not work on macOS 27: tcpdump in
   monitor mode gets no frames, `airportd sniff` writes no file.
 - Not tried yet: speed through both hops, saving the Wi-Fi settings again,
