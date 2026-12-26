@@ -166,6 +166,16 @@ Read from the microcode in use (ucode30 784.2), not measured:
     poor at a level that is normal for a home, also on channel 1 and with
     another access point: the main suspect is now the setup of the receiver in
     our driver (gain control), not channel 11.
+  - Found in the code: `b43_nphy_gain_ctl_workarounds_rev7()` of Linux, which
+    our driver uses, is empty ("TODO"), so the receive gain control of our PHY
+    (revision 17) is never set up. brcmsmac does it. Not yet proven to be the
+    cause; brcmsmac's values are for other radio revisions than our 14.
+  - #109 (built, computer tests passed, not in flash): `hw.bnw0.rxgain` 0 = as
+    before, 1 and 2 = the two sets of brcmsmac, `hw.bnw0.rxgainregs` shows what is
+    in the chip; dashboard tools `rxgain` (target 0 to 2) and `klog` (dmesg). It
+    starts with 0. A panic, a kernel trap or 20 s of stuck soft interrupts now
+    restarts the router, and the message should still be in dmesg after it (depends
+    on CFE leaving the end of the RAM alone, not tested).
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not

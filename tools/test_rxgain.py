@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Run bnw_nphy_rxgain() of the bnw(4) driver on this computer, on made-up
+PHY registers and tables: each set gives the values of brcmsmac, set 0 brings
+back the first ones, whatever the order.
+
+usage: python3 tools/test_rxgain.py /path/to/netbsd/src
+"""
+import os, re, subprocess, sys, tempfile
+s = open(sys.argv[1] + "/sys/external/gpl2/b43/b43_phy_n.c").read()
+m = re.search(r"^int\nbnw_nphy_rxgain\(.*?^}\n", s, re.S | re.M)
+C = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32;
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define NL80211_BAND_2GHZ 0
+#define B43_RFSEQ_RESET2RX 1
+#define B43_NTAB8(t,o) (((t)<<10)|(o))
+struct nphy { u16 clip_state[2]; };
+struct b43_wldev { struct { int rev; struct nphy *n; } phy; void *wl; };
+static u16 P[0x400]; static u8 T[4][0x80]; static int deaf;
+#define b43_current_band(w) 0
+#define b43_is_40mhz(d) 0
+static u16 b43_phy_read(struct b43_wldev *d,u16 r){return P[r];}
+static void b43_phy_write(struct b43_wldev *d,u16 r,u16 v){P[r]=v;}
+static void b43_phy_set(struct b43_wldev *d,u16 r,u16 v){P[r]|=v;}
+static void b43_phy_maskset(struct b43_wldev *d,u16 r,u16 m,u16 v){P[r]=(P[r]&m)|v;}
+static void b43_ntab_read_bulk(struct b43_wldev *d,u32 o,unsigned n,void *p){assert(deaf&&(o&1023)+n<=0x80);memcpy(p,&T[o>>10][o&1023],n);}
+static void b43_ntab_write_bulk(struct b43_wldev *d,u32 o,unsigned n,const void *p){assert(deaf&&(o&1023)+n<=0x80);memcpy(&T[o>>10][o&1023],p,n);}
+static void b43_nphy_stay_in_carrier_search(struct b43_wldev *d,bool on){
+ if(on){assert(!deaf++);d->phy.n->clip_state[0]=P[0x2b];d->phy.n->clip_state[1]=P[0x41];P[0x2b]=P[0x41]=0xffff;}
+ else{assert(!--deaf);P[0x2b]=d->phy.n->clip_state[0];P[0x41]=d->phy.n->clip_state[1];}}
+static void b43_nphy_force_rf_sequence(struct b43_wldev *d,int s){assert(!deaf);}
+''' + m.group(0) + r'''
+int main(void){
+ struct nphy n; struct b43_wldev d={{17,&n},0}; char b[256];
+ static u16 P0[0x400],Px[0x400]; static u8 T0[4][0x80],Tx[4][0x80];
+ int i,seq[]={-1,1,0,2,1,2,0,-1,0};
+ for(i=0;i<0x400;i++)P[i]=i*40503u; for(i=0;i<4*0x80;i++)((u8*)T)[i]=i*31+7;
+ memcpy(P0,P,sizeof P);memcpy(T0,T,sizeof T);
+ for(i=0;i<9;i++){
+  assert(bnw_nphy_rxgain(&d,seq[i],b,sizeof b)==0&&strlen(b)<250);
+  memcpy(Px,P0,sizeof P);memcpy(Tx,T0,sizeof T);
+  if(seq[i]>0){Px[0x1c]|=0x2000;Px[0x32]|=0x2000;Px[0x289]=(Px[0x289]&0xff00)|0x46;}
+  if(seq[i]==1){Px[0x283]=(Px[0x283]&0xff00)|0x40;
+   Px[0x300]=(Px[0x300]&~63)|13;Px[0x301]=(Px[0x301]&~63)|13;
+   memcpy(&Tx[0][8],"\x09\x0e\x13\x18",4);memcpy(&Tx[1][8],"\x09\x0e\x13\x18",4);}
+  if(seq[i]==2){Px[0x283]=(Px[0x283]&0xff00)|0x3c;Px[0x280]=(Px[0x280]&0xff00)|0x3c;
+   Px[0x300]=(Px[0x300]&~63)|18;Px[0x301]=(Px[0x301]&~63)|18;
+   Px[0x37]=Px[0x2ad]=0x74;Px[0x38]=Px[0x2ae]=0x18;Px[0x2b]=Px[0x41]=0xe8;
+   for(int c=0;c<2;c++){memcpy(&Tx[c][8],"\x08\x0d\x11\x16",4);memcpy(&Tx[c][16],"\xfe\x07\x0b\x0f",4);
+    memcpy(&Tx[c][32],"\xfc\xff\x02\x05\x05\x05\x05\x05\x05\x05",10);
+    memcpy(&Tx[c+2][32],"\0\1\2\3\3\3\3\3\3\3",10);}}
+  assert(!memcmp(P,Px,sizeof P)&&!memcmp(T,Tx,sizeof T));
+ }
+ d.phy.rev=6;assert(bnw_nphy_rxgain(&d,1,b,sizeof b)==-EOPNOTSUPP);
+ puts(b);puts("all right");return 0;}
+'''
+with tempfile.TemporaryDirectory() as t:
+    open(t + "/t.c", "w").write(C)
+    subprocess.check_call(["cc", "-w", "-fsanitize=address,undefined", "-o", t + "/t", t + "/t.c"])
+    sys.exit(subprocess.call([t + "/t"]))
