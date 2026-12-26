@@ -252,7 +252,7 @@ Read from the microcode in use (ucode30 784.2), not measured:
     cannot be picked. Saving the Wi-Fi settings again got it searching.
   - #112 ran 3.8 hours without a restart. Saving the Wi-Fi settings while it believed
     itself associated did not hang it (once; nothing was being received).
-  - #113 (built, computer tests passed, not in flash): after 5 s without a frame from the
+  - #113 (in flash since 2026-12-26, starts; this part not tested on the router yet): after 5 s without a frame from the
     access point it sends probe requests, after 9 s it leaves and scans again.
     The computer tests do not cover this part; to test: switch the hotspot off and on.
   - The change from one uplink network to another did not hang the router when it
