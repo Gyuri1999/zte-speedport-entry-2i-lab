@@ -202,6 +202,32 @@ Read from the microcode in use (ucode30 784.2), not measured:
     beacons do not tell the sets apart. Fast data frames at about -58 dBm are still to be measured.
   - The kept messages do NOT survive: after a reboot from #111 all three places
     showed "none". Where they are lost (reset, CFE or our loader) is not known.
+  - **First thing that helps: PHY 0x2c/0x42 (clip 1 threshold) at ffff instead of
+    404e.** Phone hotspot, channel 6, -48 to -55 dBm, #111, changed live with
+    `rxset`, download through the repeater, Mb/s per run of 8 to 12 s:
+
+    | setting | Mb/s |
+    |---|---|
+    | as it was (404e) | 1.49 0.77 0.64 1.69 0.47 0.95 1.43 |
+    | set 1 | 1.77 1.54 |
+    | set 2 | 0.49 0.12 |
+    | 2c/42 = 2027 | 0.29 1.13 |
+    | 2c/42 = 7f7f | 2.46 0.27 1.74 |
+    | **2c/42 = ffff** | 2.74 3.80 2.05 |
+    | ffff and 300/301 = 17f | 3.92 1.65 |
+    | ffff and 2b/41 = ffff | 3.29 |
+    | 300/301 = 152 | 2.10 |
+    | 2b/41 = e8 | 1.95 |
+
+    With ffff more frames arrive at 36 Mb/s and fewer are repeats (941 of 3106
+    against 689 of 733 in neighbouring runs); rxdbm shows -60 instead of
+    -50 to -55, so the receiver stays in another gain state. Likely reading: the
+    gain it goes to after a clip is wrong. Not proven, and ffff is probably not the
+    final value: with a strong signal (phone near) it is NOT tested.
+    Small connections for 60 s: ffff 30/30 each; 404e tcp 30, dns 28, ping
+    29, page 30 of 30.
+    For about 36 s, three runs in a row (two with ffff, one with 404e), nothing came
+    through; the association stayed and it came back by itself. Cause unknown.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
