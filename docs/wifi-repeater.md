@@ -150,6 +150,14 @@ Read from the microcode in use (ucode30 784.2), not measured:
     (limit 12 to 11; then another uplink network). Both times the settings had been
     saved, and after a power cycle it started with them. So the restart of the
     Wi-Fi is at fault, not the value 11. Cause not found; there is no console output.
+  - **Phone hotspot as the uplink, #108, no limit:** channel 1, about -15 dBm,
+    same one-minute test: TCP, DNS, ping and web page 30 of 30 each. Nearly all
+    frames come at 54 Mb/s. One download of 5 MB over the cable: 12 Mb/s. So NAT,
+    DNS and the repeater mode work; the stall belongs to the reception from the home
+    network. That differs in channel (11), signal (about -60 dBm) and access point;
+    which of them matters is not known yet.
+  - The change from one uplink network to another did not hang the router when it
+    was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
   come back within 10 minutes; after a restart it did. `ifconfig list scan`
   starts a scan, which leaves the network. #107 answers with the known
