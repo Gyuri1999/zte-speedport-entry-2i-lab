@@ -100,5 +100,15 @@ Read from the microcode in use (ucode30 784.2), not measured:
   in flash. Until then: no cable in the WAN port while the repeater is on.
 - In that test the status showed `bnw0` with a link in every sample, so it is not
   shown that the Wi-Fi of the other router really went away.
+- #105, WAN cable pulled out while the router was starting: for about five
+  minutes the clients could ping 1.1.1.1 through the repeater, but TCP and most
+  DNS failed, also from the router itself; then it went away. Routes and the NAT
+  table looked right. **Cause not known.** A capture was not running while it
+  failed.
+- #105 started with nothing in the WAN port: Internet through the repeater 20 s
+  after the page answered; then one TCP connection and one ping every 2.2 s for
+  five minutes, side by side with the home network itself: 124 and 127 of 137
+  through the repeater (most of the misses in the first 30 s), 136 and 132
+  directly.
 - Not tried yet: speed through both hops, saving the Wi-Fi settings again,
   loss and return of the other network with #106.
