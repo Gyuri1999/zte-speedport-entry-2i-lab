@@ -255,6 +255,19 @@ Read from the microcode in use (ucode30 784.2), not measured:
   - #113 (in flash since 2026-12-26, starts; this part not tested on the router yet): after 5 s without a frame from the
     access point it sends probe requests, after 9 s it leaves and scans again.
     The computer tests do not cover this part; to test: switch the hotspot off and on.
+  - **Home network with #113 (channel 11, rxdbm -63, set 3): the fault is still there.**
+    One minute: TCP 11, DNS 1, ping 5, web page 6 of 14; three downloads 16 kB, 0, 0 in
+    8 s. The router's own pings pass (home router 5 of 5 in 3 ms, 1.1.1.1 23 of 25), and
+    36 of 40 from the computer. So the receive gain was a real fault, but not
+    the one of the home network, or not the only one.
+  - All sets in turn during a download: nothing or a few frames at 5.5 and 11 Mb/s with 0, 1, 2, 3,
+    1 or 2 with ffff, and 3 with 300/301=17f and 2b/41=ffff. Not one OFDM frame arrived,
+    and in the bad moments not even repeats at low rates, unlike with the
+    phone. No 802.11n frames either (htstats rx 0).
+  - #114 (built, computer tests passed, not in flash): `hw.bnw0.ucstat`, the counters of the
+    microcode (bad FCS, bad PLCP, frames begun, RTS for us, ...), in the tool `radio`,
+    to see whether the missing frames are heard at all; tool `wmm` 0 or 1 to
+    associate without WMM.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
