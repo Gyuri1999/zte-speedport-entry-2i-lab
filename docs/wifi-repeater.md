@@ -121,5 +121,8 @@ Read from the microcode in use (ucode30 784.2), not measured:
   The answer may be lost at the home router or in our receive path (check for
   duplicates, replay check, both kept for each TID); a capture of the air has to
   tell: retry bit, TID, sequence number, CCMP packet number.
+  `tools/tcp_stall.py` catches such a phase. Next step (27 December or later):
+  that capture on the computer, as root, 60 s on the channel in use, only frames
+  from and to the router; tcpdump without root got no frames at all.
 - Not tried yet: speed through both hops, saving the Wi-Fi settings again,
   loss and return of the other network with #106.
