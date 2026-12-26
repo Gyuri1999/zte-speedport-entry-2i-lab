@@ -272,8 +272,34 @@ Read from the microcode in use (ucode30 784.2), not measured:
     on the air", then at once "off the air"), with the uplink up. When the station is
     associated before the access point starts, `bnw_ap_newstate()` for SCAN ran
     the one for RUN inside itself and then switched it off. #115
-    (built, computer tests passed, not in flash) corrects it, with
+    (in flash since 2026-12-26) corrects it, with
     `tools/test_apstate.py`, which fails with the old code; it includes #114.
+  - #115 on the router: joined the home network 7 s after the start, and `bnw1` stays on the
+    air also when the station is there first (settings saved three times while
+    connected; no hang).
+  - What the microcode counts at home (`ucstat`), 9 s each:
+
+    | | glitch | frames for us | RTS for us | ACKs for us | no answer |
+    |---|---|---|---|---|---|
+    | idle | 3814 | 0 | 0 | 8 | 60 |
+    | 40 pings a second | 19725 | 65 | 0 | 285 | 120 |
+    | 40 DNS questions a second | 21944 | 1 | 0 | 357 | 139 |
+    | pings again | 20734 | 0 | 0 | 228 | 490 |
+    | DNS again | 21009 | 0 | 0 | 360 | 134 |
+
+    **Our requests reach the home router** (it acknowledges nearly all), but
+    after 2 to 4 s no answer from the Internet arrives any more, pings included
+    (28 of 40 in the first second, then 0; `tools/uplink_flood.py`). Bad FCS and bad PLCP
+    do not rise; false detections ("glitch") are five times the idle value.
+    In the same silence the home router answered our ARP request in 4 ms.
+  - Excluded: ARP and the equal addresses on both sides (192.168.1.x), WMM (the same with
+    `wmm` 0), OFDM alone (the same with the limit 11), the receive gain sets.
+    What data comes from the home router comes at 1 to 11 Mb/s, never OFDM.
+  - Glitches per second, idle: set 3 1111 and 662, set 0 3350 and 2035, set 1 1803, set 2
+    3901; so set 3 stays.
+  - Two readings left: the home router sends the answers in a way our receiver only
+    sees as noise, or it does not send them. Next: the Speedport 1 to 2 m from
+    the home router, which tells a weak link from a fault that does not depend on it.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
