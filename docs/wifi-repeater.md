@@ -233,8 +233,17 @@ Read from the microcode in use (ucode30 784.2), not measured:
     with 20 to 40% repeats; 404e 0.41, 0.10, 0 Mb/s, nearly all repeats. The runs
     get slower with time in both; cause unknown. The setting survives a scan.
     With the phone right beside the router it is not tested.
-  - #112 (built, computer tests passed, not in flash): ffff is set 3 and on from the
+  - #112 (in flash since 2026-12-26): ffff is set 3 and on from the
     start; `rxgain` 0 goes back to 404e.
+  - #112 on the router: joined the hotspot by itself within 27 s of the start, set 3
+    on (2c/42 = ffff). Phone 2 to 3 m away, downloads of 8 s, sets in turn 3 0 3 0 3:
+    9.37, 0.21, 4.46, 0.39, 3.85 Mb/s. One download before them 7.9 Mb/s; the
+    Mac's own Wi-Fi (another line) got 8.6 from the same server. Small
+    connections for 60 s: 30/30 each. Set 3 is slower right after set 0 than before it;
+    perhaps the phone's rate control, not examined.
+    speed.cloudflare.com answers 429 after many downloads: use another server.
+  - Not tested yet with #112: home network (channel 11), phone right beside the
+    router, change of the uplink while connected (hung #108).
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
