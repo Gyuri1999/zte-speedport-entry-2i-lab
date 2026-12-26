@@ -159,6 +159,13 @@ Read from the microcode in use (ucode30 784.2), not measured:
   - The same with the phone farther away, about -40 dBm: again 30 of 30 each,
     5 MB at 11 Mb/s, nearly all at 54 Mb/s. Still 20 dB more than from the home
     network, so weak signal is not ruled out.
+  - The same with the phone in the farthest room, about -58 dBm: TCP 29, DNS 28, ping
+    26, web page 28 of 29, but the 5 MB download fell to 0.3 Mb/s (515 kB in 15 s). In that
+    minute nearly all frames came at 1 and 2 Mb/s, and two thirds of them were
+    repeats. At -40 dBm the same phone came at 54 Mb/s. So the receiver is
+    poor at a level that is normal for a home, also on channel 1 and with
+    another access point: the main suspect is now the setup of the receiver in
+    our driver (gain control), not channel 11.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
