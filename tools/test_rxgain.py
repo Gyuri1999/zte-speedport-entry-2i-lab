@@ -39,13 +39,14 @@ static void b43_nphy_force_rf_sequence(struct b43_wldev *d,int s){assert(!deaf);
 int main(void){
  struct nphy n; struct b43_wldev d={{17,&n},0}; char b[512];
  static u16 P0[0x400],Px[0x400]; static u8 T0[4][0x80],Tx[4][0x80];
- int i,seq[]={0,1,0,2,1,2,0,2,0};
+ int i,seq[]={0,1,3,2,1,2,3,3,0};
  for(i=0;i<0x400;i++)P[i]=i*40503u; for(i=0;i<4*0x80;i++)((u8*)T)[i]=i*31+7;
  memcpy(P0,P,sizeof P);memcpy(T0,T,sizeof T);
  for(i=0;i<9;i++){
   assert(bnw_nphy_rxgain(&d,seq[i])==0&&bnw_nphy_rxshow(&d,b,sizeof b)==0&&strlen(b)<500);
   memcpy(Px,P0,sizeof P);memcpy(Tx,T0,sizeof T);
-  if(seq[i]>0){Px[0x1c]|=0x2000;Px[0x32]|=0x2000;Px[0x289]=(Px[0x289]&0xff00)|0x46;}
+  if(seq[i]==3)Px[0x2c]=Px[0x42]=0xffff;
+  else if(seq[i]>0){Px[0x1c]|=0x2000;Px[0x32]|=0x2000;Px[0x289]=(Px[0x289]&0xff00)|0x46;}
   if(seq[i]==1){Px[0x283]=(Px[0x283]&0xff00)|0x40;
    Px[0x300]=(Px[0x300]&~63)|13;Px[0x301]=(Px[0x301]&~63)|13;
    memcpy(&Tx[0][8],"\x09\x0e\x13\x18",4);memcpy(&Tx[1][8],"\x09\x0e\x13\x18",4);}

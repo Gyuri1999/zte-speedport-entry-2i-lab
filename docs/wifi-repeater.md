@@ -228,6 +228,13 @@ Read from the microcode in use (ucode30 784.2), not measured:
     29, page 30 of 30.
     For about 36 s, three runs in a row (two with ffff, one with 404e), nothing came
     through; the association stayed and it came back by itself. Cause unknown.
+  - The same with the phone 2 to 3 m away (rxdbm -49 with 404e, -59 with ffff; so rxdbm
+    depends on the setting): ffff 7.87, 4.85, 2.65 Mb/s, mostly 36 and 48 Mb/s frames
+    with 20 to 40% repeats; 404e 0.41, 0.10, 0 Mb/s, nearly all repeats. The runs
+    get slower with time in both; cause unknown. The setting survives a scan.
+    With the phone right beside the router it is not tested.
+  - #112 (built, computer tests passed, not in flash): ffff is set 3 and on from the
+    start; `rxgain` 0 goes back to 404e.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
