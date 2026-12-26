@@ -191,10 +191,17 @@ Read from the microcode in use (ucode30 784.2), not measured:
     they are most likely a bus error like the others in `wifi-11n.md`. (The
     restart by itself after a panic works.) The message was lost: the message buffer does not
     survive a restart, not even an ordinary one.
-  - #111 (built, computer tests passed, not in flash): without those two
+  - #111 (in flash since 2026-12-26): without those two
     registers; the end of the message buffer is kept at three places in RAM
     and shown in dmesg as "before>" (`klog`). Whether CFE leaves them alone shows
     after the first restart from #111.
+  - #111 on the router: `radio` and `rxgain` 0, 1, 2 (six changes) ran without a
+    restart, so 0x27/0x3d were the difference. The values read back as intended.
+    Networks per scan: set 0 7 and 6, set 1 6 and 6, set 2 6 and 6; signals within
+    a few dB. The networks heard also vary between scans with one set, so
+    beacons do not tell the sets apart. Fast data frames at about -58 dBm are still to be measured.
+  - The kept messages do NOT survive: after a reboot from #111 all three places
+    showed "none". Where they are lost (reset, CFE or our loader) is not known.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
