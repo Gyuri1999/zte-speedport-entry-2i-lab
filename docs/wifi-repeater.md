@@ -110,5 +110,16 @@ Read from the microcode in use (ucode30 784.2), not measured:
   five minutes, side by side with the home network itself: 124 and 127 of 137
   through the repeater (most of the misses in the first 30 s), 136 and 132
   directly.
+- **Open fault, #105, seen repeatedly**: "connected, no Internet" on the phone.
+  For some seconds up to about a minute no TCP and hardly any DNS gets an answer
+  through `bnw0`, to any address, the home router itself included, also from the
+  router; pings pass at the same time (36 of 36 in one such phase, 0 of the
+  first 3 to 4 connections to each of three addresses). Then all of it works
+  again. In a capture on `bnw0` the requests go out and no answer comes in, so
+  NAT and npf are not the cause. The home network itself works meanwhile. A
+  capture running or not makes no difference.
+  The answer may be lost at the home router or in our receive path (check for
+  duplicates, replay check, both kept for each TID); a capture of the air has to
+  tell: retry bit, TID, sequence number, CCMP packet number.
 - Not tried yet: speed through both hops, saving the Wi-Fi settings again,
   loss and return of the other network with #106.
