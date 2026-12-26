@@ -244,6 +244,17 @@ Read from the microcode in use (ucode30 784.2), not measured:
     speed.cloudflare.com answers 429 after many downloads: use another server.
   - Not tested yet with #112: home network (channel 11), phone right beside the
     router, change of the uplink while connected (hung #108).
+  - **"Connected, no Internet", second cause:** the phone's hotspot went away and
+    #112 stayed "associated" for almost 3 hours: no frame from it any more (the
+    receive counters stood still), the DHCP lease expired, and it never looked
+    for a network again. The driver never called `ieee80211_beacon_miss()`. In that
+    state the scan list shows only the lost network, so another one
+    cannot be picked. Saving the Wi-Fi settings again got it searching.
+  - #112 ran 3.8 hours without a restart. Saving the Wi-Fi settings while it believed
+    itself associated did not hang it (once; nothing was being received).
+  - #113 (built, computer tests passed, not in flash): after 5 s without a frame from the
+    access point it sends probe requests, after 9 s it leaves and scans again.
+    The computer tests do not cover this part; to test: switch the hotspot off and on.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
