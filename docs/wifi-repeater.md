@@ -300,6 +300,15 @@ Read from the microcode in use (ucode30 784.2), not measured:
   - Two readings left: the home router sends the answers in a way our receiver only
     sees as noise, or it does not send them. Next: the Speedport 1 to 2 m from
     the home router, which tells a weak link from a fault that does not depend on it.
+  - 2026-12-27, Speedport moved: once the LAN lost IPv4 completely (ping and panel, from two
+    addresses of the Mac; IPv6 link-local still answered). After a power cycle it
+    was reachable, with no uplink joined. Cause open; suspected: the /24 route of an
+    uplink with the addresses of the LAN, with the two /25 routes of `dhcpcd-hook`
+    missing. The state of the uplink at that time was not seen.
+  - The network chosen as uplink there is on 5 GHz only (channel 36, seen by the Mac),
+    which the BCM43217 cannot receive: it never joins. The panel only says that it is searching; it
+    should say that the network is not in range on 2.4 GHz. The test close to the
+    access point is still to be done.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
