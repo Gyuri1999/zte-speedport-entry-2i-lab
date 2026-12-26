@@ -110,19 +110,31 @@ Read from the microcode in use (ucode30 784.2), not measured:
   five minutes, side by side with the home network itself: 124 and 127 of 137
   through the repeater (most of the misses in the first 30 s), 136 and 132
   directly.
-- **Open fault, #105, seen repeatedly**: "connected, no Internet" on the phone.
-  For some seconds up to about a minute no TCP and hardly any DNS gets an answer
-  through `bnw0`, to any address, the home router itself included, also from the
-  router; pings pass at the same time (36 of 36 in one such phase, 0 of the
-  first 3 to 4 connections to each of three addresses). Then all of it works
-  again. In a capture on `bnw0` the requests go out and no answer comes in, so
-  NAT and npf are not the cause. The home network itself works meanwhile. A
-  capture running or not makes no difference.
-  The answer may be lost at the home router or in our receive path (check for
-  duplicates, replay check, both kept for each TID); a capture of the air has to
-  tell: retry bit, TID, sequence number, CCMP packet number.
-  `tools/tcp_stall.py` catches such a phase. Next step (27 December or later):
-  that capture on the computer, as root, 60 s on the channel in use, only frames
-  from and to the router; tcpdump without root got no frames at all.
+- **Open fault, #105: "connected, no Internet"**, narrowed down on 26 December.
+  TCP and UDP answers stop for seconds to minutes while pings pass.
+  - Our requests arrive: with a TTL of 3 TCP and UDP probes were answered from
+    behind the home router 30 and 29 times out of 30, while ordinary
+    connections failed.
+  - Not NAT, not the provider: a computer in the home Wi-Fi sent UDP and ICMP
+    straight to `bnw0`, same size, 80 per second, six times in turn
+    (`tools/uplink_udp_icmp.py`). About all of the ICMP arrived, 0 to 15 % of
+    the UDP.
+  - Not the repeater: the same with `WIFI_MODE=client`. There all UDP of the
+    first 1.5 s after joining arrived, later nearly none.
+  - The receive error counter of `bnw0` does not move. It does not count
+    duplicates and replays, so those are not excluded.
+  - Likely, not proven: the home access point sends ICMP at a low rate and
+    the rest at a high one that does not get through. The computer reports
+    -66 dBm signal and -76 dBm noise on channel 11.
+  - #107 (built, computer tests pass, **not in flash, not tried**) has the
+    means to tell: `hw.bnw0.starx` (frames by rate, repeated, dropped as
+    duplicate or replay), `WIFI_UPRATE` or "Ταχύτητα λήψης" on the page
+    (leaves high rates out when joining) and the dashboard tool `radio`.
+- **Fault, #105: the network search on the page ends the uplink**, and it did not
+  come back within 10 minutes; after a restart it did. `ifconfig list scan`
+  starts a scan, which leaves the network. #107 answers with the known
+  networks instead. Why it did not join again is open.
+- An air capture with the computer does not work on macOS 27: tcpdump in
+  monitor mode gets no frames, `airportd sniff` writes no file.
 - Not tried yet: speed through both hops, saving the Wi-Fi settings again,
   loss and return of the other network with #106.
