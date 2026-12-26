@@ -264,10 +264,16 @@ Read from the microcode in use (ucode30 784.2), not measured:
     1 or 2 with ffff, and 3 with 300/301=17f and 2b/41=ffff. Not one OFDM frame arrived,
     and in the bad moments not even repeats at low rates, unlike with the
     phone. No 802.11n frames either (htstats rx 0).
-  - #114 (built, computer tests passed, not in flash): `hw.bnw0.ucstat`, the counters of the
+  - #114 (built, never written, replaced by #115): `hw.bnw0.ucstat`, the counters of the
     microcode (bad FCS, bad PLCP, frames begun, RTS for us, ...), in the tool `radio`,
     to see whether the missing frames are heard at all; tool `wmm` 0 or 1 to
     associate without WMM.
+  - **Our own network went off the air** after the home network was set (#113: "bnw1:
+    on the air", then at once "off the air"), with the uplink up. When the station is
+    associated before the access point starts, `bnw_ap_newstate()` for SCAN ran
+    the one for RUN inside itself and then switched it off. #115
+    (built, computer tests passed, not in flash) corrects it, with
+    `tools/test_apstate.py`, which fails with the old code; it includes #114.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
