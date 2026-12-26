@@ -145,11 +145,11 @@ Read from the microcode in use (ucode30 784.2), not measured:
   - `WIFI_UPRATE=11`, one minute at a light load: TCP 5 of 11, DNS 1 of 11,
     ping 11 of 11, web page 3 of 11. Not a cure either. Frames at 12, 18 and
     24 Mb/s still arrive, so the limit does not keep everything at 802.11b rates.
-  - **Hang, #108, once:** the router stopped answering, also on the LAN, right
-    after the limit was changed from 12 to 11 in the panel. After a power cycle it
-    started with 11 stored, joined the home network and ran the test above, so
-    the value 11 alone is not the cause. The restart of the Wi-Fi on a
-    change of settings is the suspect, not proven; there is no console output.
+  - **Hang, #108, twice:** the router stopped answering, also on the LAN, right
+    after a change of the Wi-Fi settings in the panel while it was associated
+    (limit 12 to 11; then another uplink network). Both times the settings had been
+    saved, and after a power cycle it started with them. So the restart of the
+    Wi-Fi is at fault, not the value 11. Cause not found; there is no console output.
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
   come back within 10 minutes; after a restart it did. `ifconfig list scan`
   starts a scan, which leaves the network. #107 answers with the known
