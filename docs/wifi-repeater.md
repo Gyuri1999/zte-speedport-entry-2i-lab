@@ -137,6 +137,11 @@ Read from the microcode in use (ucode30 784.2), not measured:
     A neighbour's network on 11 is received at -48 dBm, the home network at
     -60 dBm. Channel 1 looks best: only weaker networks, the next strong one
     is on 8. Try the home network there.
+  - The channel of the home network cannot be changed here. #108 (built,
+    computer tests pass, **not in flash, not tried**) adds the limits 12 and
+    11 Mb/s; 11 is 802.11b only, whose frames had the fewest repeats (11 Mb/s:
+    4 of 79). It makes the home access point protect against an old station,
+    which slows that network for all; prefer 12 if it is enough.
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
   come back within 10 minutes; after a restart it did. `ifconfig list scan`
   starts a scan, which leaves the network. #107 answers with the known
