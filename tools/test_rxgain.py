@@ -7,7 +7,7 @@ usage: python3 tools/test_rxgain.py /path/to/netbsd/src
 """
 import os, re, subprocess, sys, tempfile
 s = open(sys.argv[1] + "/sys/external/gpl2/b43/b43_phy_n.c").read()
-m = re.search(r"^int\nbnw_nphy_rxgain\(.*?^}\n", s, re.S | re.M)
+code = s[s.index("static const u16 bnw_rxgain_regs[]"):]
 C = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -32,18 +32,18 @@ static void b43_phy_maskset(struct b43_wldev *d,u16 r,u16 m,u16 v){P[r]=(P[r]&m)
 static void b43_ntab_read_bulk(struct b43_wldev *d,u32 o,unsigned n,void *p){assert(deaf&&(o&1023)+n<=0x80);memcpy(p,&T[o>>10][o&1023],n);}
 static void b43_ntab_write_bulk(struct b43_wldev *d,u32 o,unsigned n,const void *p){assert(deaf&&(o&1023)+n<=0x80);memcpy(&T[o>>10][o&1023],p,n);}
 static void b43_nphy_stay_in_carrier_search(struct b43_wldev *d,bool on){
- if(on){assert(!deaf++);d->phy.n->clip_state[0]=P[0x2b];d->phy.n->clip_state[1]=P[0x41];P[0x2b]=P[0x41]=0xffff;}
- else{assert(!--deaf);P[0x2b]=d->phy.n->clip_state[0];P[0x41]=d->phy.n->clip_state[1];}}
+ if(on){assert(!deaf++);d->phy.n->clip_state[0]=P[0x2c];d->phy.n->clip_state[1]=P[0x42];P[0x2c]=P[0x42]=0xffff;}
+ else{assert(!--deaf);P[0x2c]=d->phy.n->clip_state[0];P[0x42]=d->phy.n->clip_state[1];}}
 static void b43_nphy_force_rf_sequence(struct b43_wldev *d,int s){assert(!deaf);}
-''' + m.group(0) + r'''
+''' + code + r'''
 int main(void){
- struct nphy n; struct b43_wldev d={{17,&n},0}; char b[256];
+ struct nphy n; struct b43_wldev d={{17,&n},0}; char b[512];
  static u16 P0[0x400],Px[0x400]; static u8 T0[4][0x80],Tx[4][0x80];
- int i,seq[]={-1,1,0,2,1,2,0,-1,0};
+ int i,seq[]={0,1,0,2,1,2,0,2,0};
  for(i=0;i<0x400;i++)P[i]=i*40503u; for(i=0;i<4*0x80;i++)((u8*)T)[i]=i*31+7;
  memcpy(P0,P,sizeof P);memcpy(T0,T,sizeof T);
  for(i=0;i<9;i++){
-  assert(bnw_nphy_rxgain(&d,seq[i],b,sizeof b)==0&&strlen(b)<250);
+  assert(bnw_nphy_rxgain(&d,seq[i])==0&&bnw_nphy_rxshow(&d,b,sizeof b)==0&&strlen(b)<500);
   memcpy(Px,P0,sizeof P);memcpy(Tx,T0,sizeof T);
   if(seq[i]>0){Px[0x1c]|=0x2000;Px[0x32]|=0x2000;Px[0x289]=(Px[0x289]&0xff00)|0x46;}
   if(seq[i]==1){Px[0x283]=(Px[0x283]&0xff00)|0x40;
@@ -57,7 +57,13 @@ int main(void){
     memcpy(&Tx[c+2][32],"\0\1\2\3\3\3\3\3\3\3",10);}}
   assert(!memcmp(P,Px,sizeof P)&&!memcmp(T,Tx,sizeof T));
  }
- d.phy.rev=6;assert(bnw_nphy_rxgain(&d,1,b,sizeof b)==-EOPNOTSUPP);
+ /* single values: only known places, check writes nothing, set 0 restores */
+ assert(bnw_nphy_rxset(&d,-1,0x0a,0,false)==-EINVAL&&bnw_nphy_rxset(&d,0,7,0,false)==-EINVAL);
+ assert(bnw_nphy_rxset(&d,2,8,0,false)==-EINVAL&&bnw_nphy_rxset(&d,1,0x2a,0,false)==-EINVAL&&bnw_nphy_rxset(&d,4,0x20,0,false)==-EINVAL&&bnw_nphy_rxset(&d,0,8,0x100,false)==-EINVAL);
+ assert(bnw_nphy_rxset(&d,-1,0x2c,0x55,true)==0&&!memcmp(P,P0,sizeof P));
+ assert(bnw_nphy_rxset(&d,-1,0x2c,0x55,false)==0&&P[0x2c]==0x55&&bnw_nphy_rxset(&d,3,0x29,9,false)==0&&T[3][0x29]==9);
+ assert(bnw_nphy_rxgain(&d,0)==0&&!memcmp(P,P0,sizeof P)&&!memcmp(T,T0,sizeof T));
+ d.phy.rev=6;assert(bnw_nphy_rxgain(&d,1)==-EOPNOTSUPP);
  puts(b);puts("all right");return 0;}
 '''
 with tempfile.TemporaryDirectory() as t:

@@ -170,12 +170,21 @@ Read from the microcode in use (ucode30 784.2), not measured:
     our driver uses, is empty ("TODO"), so the receive gain control of our PHY
     (revision 17) is never set up. brcmsmac does it. Not yet proven to be the
     cause; brcmsmac's values are for other radio revisions than our 14.
-  - #109 (built, computer tests passed, not in flash): `hw.bnw0.rxgain` 0 = as
+  - #109: `hw.bnw0.rxgain` 0 = as
     before, 1 and 2 = the two sets of brcmsmac, `hw.bnw0.rxgainregs` shows what is
     in the chip; dashboard tools `rxgain` (target 0 to 2) and `klog` (dmesg). It
     starts with 0. A panic, a kernel trap or 20 s of stuck soft interrupts now
     restarts the router, and the message should still be in dmesg after it (depends
     on CFE leaving the end of the RAM alone, not tested).
+  - #109 in flash, started. Values the chip has without any set (rxgain 0):
+    1c 0c60, 32 0c60, 2b/41 00b4, 37/2ad 0072, 38/2ae 0018, 280/283 3636, 289 0000,
+    300/301 0145, lna1 9,15,20,24, lna2 -2,7,11,15, tia all 5. Networks in a scan
+    (two rounds): set 0 7 and 7, set 1 4 and 6. So set 1 hears fewer weak beacons, not
+    more; what it does to fast frames is not measured. Set 2 of #109 does not count: it wrote
+    0xe8 to 0x2c/0x42 instead of 0x2b/0x41 (my error, also in its test).
+  - #110 (built, computer tests passed, not in flash): set 2 corrected;
+    `hw.bnw0.rxset` and tool `rxset` change single values while it runs, for
+    example `283=3640,t0.8=9`; only the places that rxgain 0 restores.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
