@@ -10,12 +10,12 @@ which does the same for the ZTE ZXHN H108N.
 
 ![Dashboard](images/ui-dashboard.jpg)
 
-> **Status:** everything below works when NetBSD is started from the running
-> stock firmware, with nothing written to its flash partitions. Starting
-> NetBSD **from flash** now gives Ethernet, the web interface, routing and
-> the Wi-Fi access point as well; a run of many hours is being tested, and
-> updating from the web interface is written but not used on a real slot
-> yet. It is not ready for permanent use. See [docs/status.md](docs/status.md).
+> **Status:** NetBSD starts from the router's own flash and is updated from
+> the web interface, one file each time. Open: as a Wi-Fi client of some home
+> routers it loses part of the traffic
+> ([docs/wifi-repeater.md](docs/wifi-repeater.md)). There is no automatic way
+> back from a bad image, so keep a [serial adapter](docs/serial-console.md)
+> at hand. See [docs/status.md](docs/status.md).
 
 ## What it does
 
@@ -78,17 +78,16 @@ The last line is close to what 802.11g can carry, at about half the CPU.
 
 ## How it fits together
 
-```
-CFE (stock boot loader, never written)
- ├── slot 0   stock firmware (Linux 3.4.11), never written: the way back
- │             └── insmod spkboot.ko ── NetBSD from RAM      (works)
- └── slot 1   first stage + NetBSD, LZMA packed              (in progress)
-unused tail   blocks 896/897: settings of the web interface
-```
+![Boot chain](images/boot-chain.svg)
+
+![Hardware and drivers](images/hardware.svg)
+
+![Repeater](images/network.svg)
 
 NetBSD is one 12 MB image: the kernel with its root file system in a 7.5 MB
-memory disk. Nothing outside the router is needed. More in
-[docs/boot-chain.md](docs/boot-chain.md).
+memory disk. Nothing outside the router is needed. The settings of the web
+interface are in flash blocks 896 and 897, which no stock partition uses. More
+in [docs/boot-chain.md](docs/boot-chain.md).
 
 ## Repository layout
 

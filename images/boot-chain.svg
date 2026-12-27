@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 500" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">How the Speedport Entry 2i starts</title>
+<desc id="d">CFE picks one of two slots in flash. Slot 1 holds the first stage spboot1 and NetBSD; it unpacks NetBSD into RAM and starts it. Slot 0 holds the stock Linux, from which NetBSD can also be started in RAM. The word stock on the serial console goes back to slot 0.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7a6d63"/></marker></defs>
+<rect width="920" height="500" rx="18" fill="#f6f1ea"/>
+<rect x="24" y="20" width="872" height="404" rx="18" fill="none" stroke="#e07a3f" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="44" y="46" text-anchor="start" font-size="13" fill="#e07a3f" font-weight="700">Speedport Entry 2i</text>
+<rect x="48" y="186" width="180" height="110" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="138.0" y="216.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">CFE</text>
+<text x="138.0" y="236.0" text-anchor="middle" font-size="13" fill="#7a6d63">boot loader</text>
+<text x="138.0" y="256.0" text-anchor="middle" font-size="13" fill="#7a6d63">picks a good slot</text>
+<text x="138.0" y="276.0" text-anchor="middle" font-size="13" fill="#7a6d63">never written</text>
+<rect x="300" y="70" width="250" height="110" rx="14" fill="#fbe6d8" stroke="#e07a3f" stroke-width="2"/>
+<text x="425.0" y="100.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">Slot 1: spboot1</text>
+<text x="425.0" y="120.0" text-anchor="middle" font-size="13" fill="#7a6d63">first stage</text>
+<text x="425.0" y="140.0" text-anchor="middle" font-size="13" fill="#7a6d63">waits 3 s for “stock”,</text>
+<text x="425.0" y="160.0" text-anchor="middle" font-size="13" fill="#7a6d63">unpacks and checks NetBSD</text>
+<rect x="300" y="296" width="250" height="110" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="425.0" y="326.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">Slot 0: stock Linux 3.4.11</text>
+<text x="425.0" y="346.0" text-anchor="middle" font-size="13" fill="#7a6d63">factory firmware,</text>
+<text x="425.0" y="366.0" text-anchor="middle" font-size="13" fill="#7a6d63">never written:</text>
+<text x="425.0" y="386.0" text-anchor="middle" font-size="13" fill="#7a6d63">the way back</text>
+<rect x="622" y="70" width="250" height="110" rx="14" fill="#3f9b6b" stroke="#2f7a53" stroke-width="2"/>
+<text x="747.0" y="100.0" text-anchor="middle" font-size="16" fill="#ffffff" font-weight="700">NetBSD 11</text>
+<text x="747.0" y="120.0" text-anchor="middle" font-size="12" fill="#e9f6ee" font-family="ui-monospace, Menlo, monospace">0x80010000</text>
+<text x="747.0" y="140.0" text-anchor="middle" font-size="13" fill="#e9f6ee">kernel and root file system</text>
+<text x="747.0" y="160.0" text-anchor="middle" font-size="13" fill="#e9f6ee">in one image, runs from RAM</text>
+<rect x="622" y="296" width="250" height="110" rx="14" fill="#fbe6d8" stroke="#e07a3f" stroke-width="2"/>
+<text x="747.0" y="326.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">spkboot.ko</text>
+<text x="747.0" y="346.0" text-anchor="middle" font-size="13" fill="#7a6d63">kernel module with NetBSD</text>
+<text x="747.0" y="366.0" text-anchor="middle" font-size="13" fill="#7a6d63">inside, for tests:</text>
+<text x="747.0" y="386.0" text-anchor="middle" font-size="13" fill="#7a6d63">nothing written to flash</text>
+<path d="M138 186 V125 H294" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)"/>
+<path d="M138 296 V351 H294" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)"/>
+<text x="150" y="114" text-anchor="start" font-size="12" fill="#7a6d63">normal start</text>
+<text x="150" y="370" text-anchor="start" font-size="12" fill="#7a6d63">if slot 1 is not valid</text>
+<path d="M550 125 H616" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)"/>
+<path d="M550 351 H616" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)"/>
+<text x="583" y="340" text-anchor="middle" font-size="12" fill="#7a6d63" font-family="ui-monospace, Menlo, monospace">insmod</text>
+<path d="M747 296 V186" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)"/>
+<path d="M425 180 V290" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)" stroke-dasharray="6 5"/>
+<text x="437" y="228" text-anchor="start" font-size="12" fill="#7a6d63">“stock” on the serial console</text>
+<text x="437" y="246" text-anchor="start" font-size="12" fill="#7a6d63">makes slot 1 invalid, resets</text>
+<rect x="24" y="442" width="872" height="38" rx="12" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="460.0" y="466" text-anchor="middle" font-size="14" fill="#2b2420">An image that is valid but hangs is started again every time: then only the serial console helps.</text>
+</svg>

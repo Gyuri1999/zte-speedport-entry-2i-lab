@@ -1,5 +1,7 @@
 # Recovery
 
+All ways back but the first and the slot 1 one need the [serial console](serial-console.md).
+
 | Situation | Way back |
 |---|---|
 | NetBSD started from RAM | switch the router off and on |

@@ -1,5 +1,7 @@
 # Boot chain
 
+![Boot chain](../images/boot-chain.svg)
+
 ## Flash
 
 128 MB SPI NAND, blocks of 128 KB. Block numbers are decimal.

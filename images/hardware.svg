@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 520" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Inside the Speedport Entry 2i, with the NetBSD drivers</title>
+<desc id="d">The BCM63381 with its CPU is connected to RAM, NAND flash, the four-port switch, the Wi-Fi chip over PCIe and the serial port. DSL, telephone and USB are not used by NetBSD.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7a6d63"/></marker></defs>
+<rect width="920" height="520" rx="18" fill="#f6f1ea"/>
+<rect x="24" y="20" width="872" height="414" rx="18" fill="none" stroke="#e07a3f" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="44" y="46" text-anchor="start" font-size="13" fill="#e07a3f" font-weight="700">Board 963381REF2, drivers of NetBSD in brackets</text>
+<rect x="330" y="176" width="260" height="120" rx="14" fill="#3f9b6b" stroke="#2f7a53" stroke-width="2"/>
+<text x="460.0" y="221.0" text-anchor="middle" font-size="16" fill="#ffffff" font-weight="700">Broadcom BCM63381</text>
+<text x="460.0" y="241.0" text-anchor="middle" font-size="13" fill="#e9f6ee">BMIPS4350, MIPS32 big-endian</text>
+<text x="460.0" y="261.0" text-anchor="middle" font-size="13" fill="#e9f6ee">600 MHz, 1 of 2 threads used</text>
+<rect x="48" y="66" width="220" height="80" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="158.0" y="101.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">RAM</text>
+<text x="158.0" y="121.0" text-anchor="middle" font-size="13" fill="#7a6d63">128 MB</text>
+<rect x="48" y="196" width="220" height="80" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="158.0" y="231.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">SPI NAND flash</text>
+<text x="158.0" y="251.0" text-anchor="middle" font-size="13" fill="#7a6d63">128 MB, W25N01GV [bcmnand]</text>
+<rect x="48" y="326" width="220" height="80" rx="14" fill="#fbe6d8" stroke="#e07a3f" stroke-width="2"/>
+<text x="158.0" y="361.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">Serial port (UART)</text>
+<text x="158.0" y="381.0" text-anchor="middle" font-size="13" fill="#7a6d63">115200 8N1 [bcmuart]</text>
+<rect x="652" y="66" width="220" height="80" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="762.0" y="101.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">Ethernet switch</text>
+<text x="762.0" y="121.0" text-anchor="middle" font-size="13" fill="#7a6d63">4 LAN ports [bcmeth]</text>
+<rect x="652" y="196" width="220" height="80" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="762.0" y="231.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">Wi-Fi BCM43217</text>
+<text x="762.0" y="251.0" text-anchor="middle" font-size="13" fill="#7a6d63">2.4 GHz, 2 antennas [bnw]</text>
+<rect x="330" y="340" width="260" height="66" rx="14" fill="#ece6dd" stroke="#cfc4b6" stroke-width="2"/>
+<text x="460.0" y="368.0" text-anchor="middle" font-size="16" fill="#7a6d63" font-weight="700">Not used by NetBSD</text>
+<text x="460.0" y="388.0" text-anchor="middle" font-size="13" fill="#7a6d63">DSL, telephone, USB</text>
+<path d="M324 200 H299 V106 H274" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M324 236 H274" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M324 272 H299 V366 H274" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M596 200 H621 V106 H646" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M596 236 H646" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="621" y="260" text-anchor="middle" font-size="12" fill="#7a6d63">PCIe</text>
+<path d="M460 296 V340" fill="none" stroke="#7a6d63" stroke-width="2.4" stroke-dasharray="6 5"/>
+<rect x="24" y="462" width="872" height="38" rx="12" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="460.0" y="486" text-anchor="middle" font-size="14" fill="#2b2420">The DSL part has no open driver: the internet comes from a LAN port or from another Wi-Fi network.</text>
+</svg>

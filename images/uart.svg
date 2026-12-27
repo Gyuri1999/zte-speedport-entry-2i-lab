@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Connecting the serial console</title>
+<desc id="d">Three wires between a 3.3 volt USB serial adapter and the UART header: ground to ground, RX to TX, TX to RX. VCC stays unconnected. The order of the pins on the board is not drawn.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7a6d63"/></marker></defs>
+<rect width="920" height="400" rx="18" fill="#f6f1ea"/>
+<rect x="24" y="106" width="170" height="130" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="109.0" y="146.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">Computer</text>
+<text x="109.0" y="166.0" text-anchor="middle" font-size="13" fill="#7a6d63">USB</text>
+<text x="109.0" y="186.0" text-anchor="middle" font-size="12" fill="#7a6d63" font-family="ui-monospace, Menlo, monospace">115200 8N1</text>
+<text x="109.0" y="206.0" text-anchor="middle" font-size="13" fill="#7a6d63">no flow control</text>
+<rect x="262" y="40" width="210" height="262" rx="14" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="367.0" y="176.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700"></text>
+<rect x="640" y="40" width="256" height="262" rx="14" fill="#fbe6d8" stroke="#e07a3f" stroke-width="2"/>
+<text x="768.0" y="176.0" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700"></text>
+<text x="367" y="72" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">USB–TTL adapter</text>
+<text x="367" y="92" text-anchor="middle" font-size="13" fill="#7a6d63">set to 3.3 V, not 5 V</text>
+<text x="768" y="72" text-anchor="middle" font-size="16" fill="#2b2420" font-weight="700">Speedport UART header</text>
+<text x="768" y="92" text-anchor="middle" font-size="13" fill="#7a6d63">pins by name, not by position</text>
+<path d="M200 171 H256" fill="none" stroke="#7a6d63" stroke-width="2.4" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="440" y="135" text-anchor="end" font-size="15" fill="#2b2420" font-weight="700" font-family="ui-monospace, Menlo, monospace">GND</text>
+<text x="672" y="135" text-anchor="start" font-size="15" fill="#2b2420" font-weight="700" font-family="ui-monospace, Menlo, monospace">GND</text>
+<circle cx="456" cy="130" r="6" fill="#4a4039"/><circle cx="656" cy="130" r="6" fill="#4a4039"/>
+<path d="M456 130 H656" fill="none" stroke="#4a4039" stroke-width="2.4"/>
+<text x="440" y="179" text-anchor="end" font-size="15" fill="#2b2420" font-weight="700" font-family="ui-monospace, Menlo, monospace">RX</text>
+<text x="672" y="179" text-anchor="start" font-size="15" fill="#2b2420" font-weight="700" font-family="ui-monospace, Menlo, monospace">TX</text>
+<circle cx="456" cy="174" r="6" fill="#2f7a53"/><circle cx="656" cy="174" r="6" fill="#2f7a53"/>
+<path d="M456 174 H656" fill="none" stroke="#2f7a53" stroke-width="2.4"/>
+<text x="440" y="223" text-anchor="end" font-size="15" fill="#2b2420" font-weight="700" font-family="ui-monospace, Menlo, monospace">TX</text>
+<text x="672" y="223" text-anchor="start" font-size="15" fill="#2b2420" font-weight="700" font-family="ui-monospace, Menlo, monospace">RX</text>
+<circle cx="456" cy="218" r="6" fill="#b4531c"/><circle cx="656" cy="218" r="6" fill="#b4531c"/>
+<path d="M456 218 H656" fill="none" stroke="#b4531c" stroke-width="2.4"/>
+<text x="706" y="179" text-anchor="start" font-size="12" fill="#7a6d63">router sends</text>
+<text x="706" y="223" text-anchor="start" font-size="12" fill="#7a6d63">router listens</text>
+<text x="440" y="267" text-anchor="end" font-size="15" fill="#7a6d63" font-weight="700" font-family="ui-monospace, Menlo, monospace">VCC</text>
+<text x="672" y="267" text-anchor="start" font-size="15" fill="#7a6d63" font-weight="700" font-family="ui-monospace, Menlo, monospace">VCC</text>
+<circle cx="456" cy="262" r="6" fill="none" stroke="#7a6d63" stroke-width="2"/><circle cx="656" cy="262" r="6" fill="none" stroke="#7a6d63" stroke-width="2"/>
+<text x="556" y="267" text-anchor="middle" font-size="13" fill="#e07a3f" font-weight="700">leave unconnected</text>
+<rect x="24" y="342" width="872" height="38" rx="12" fill="#fffdf9" stroke="#e6dccf" stroke-width="2"/>
+<text x="460.0" y="366" text-anchor="middle" font-size="14" fill="#2b2420">The router keeps its own power supply. Connect the wires with the router switched off.</text>
+</svg>

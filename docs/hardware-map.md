@@ -1,5 +1,9 @@
 # ZTE OTE-Speedport Entry 2i — hardware map and serial notes
 
+![Hardware and drivers](../images/hardware.svg)
+
+How to connect the serial console: [serial-console.md](serial-console.md).
+
 ## Confirmed from the router
 
 - Board/platform string: `963381REF2`.
