@@ -41,7 +41,7 @@ def status():
                 "txp": s // 900, "err": 0, "mac": mac, "ip": ip,
                 "mask": "255.255.255.0"}
     ip = lambda d: "192.168.1.%d" % d[0]
-    return {
+    st = {
         "system": {"hostname": "speedport", "release": "11.1_STABLE",
                    "cpu": "Broadcom BCM63381", "uptime": 273600 + int(t),
                    "load": [0.31, 0.24, 0.18],
@@ -81,6 +81,14 @@ def status():
         "limits": ["192.168.1.102 20000 5000"],
         "vpn_up": False, "vpn_key": False, "vpn_handshake": "", "flash": "saved",
     }
+    if MOCK["cut"] == "wan":
+        st["wan"]["state"] = "down"
+    if MOCK["repeater"] == "1":
+        st["ifs"]["bnw1"] = st["ifs"]["bnw0"]
+        st["ifs"]["bnw0"] = st["ifs"].pop("wan0")
+        st["conf"]["WIFI_MODE"] = "repeater"
+        st.update(wifi_client=True, wifi_now="Workshop", uplink="bnw0", wan_port=-1)
+    return st
 
 def watch():
     now = int(time.time())
@@ -90,14 +98,23 @@ def watch():
         ms = 110 + 40 * math.sin(k / 17) + (k * 7919) % 45
         b.append([now // 300 * 300 - k * 300, -1 if lost == 100 else int(ms),
                   -1 if lost == 100 else int(ms * 2.5), lost])
+    if MOCK["cut"] in ("gw", "net"):
+        return {"now": now, "down": True, "ntp": now - 4000, "ntp_ms": 12, "b": b,
+                "o": [[now - 40, 40, MOCK["cut"], 1]]}
     return {"now": now, "down": False, "ntp": now - 4000, "ntp_ms": 12, "b": b,
             "o": [[now - 36300, 1210, "gw", 0], [now - 18200, 35, "net", 0]]}
 
-TOOL = {"running": False, "tool": "ping", "secs": 3, "pcap": 0,
-        "out": "PING 9.9.9.9 (9.9.9.9): 56 data bytes\n" + "".join(
-            "64 bytes from 9.9.9.9: icmp_seq=%d ttl=57 time=%.1f ms\n" % (i, 8 + i % 3 / 10)
-            for i in range(4)) +
-        "\n4 packets transmitted, 4 packets received, 0.0% packet loss\n"}
+PING = "PING 9.9.9.9 (9.9.9.9): 56 data bytes\n" + "".join(
+    "64 bytes from 9.9.9.9: icmp_seq=%d ttl=57 time=%.1f ms\n" % (i, 8 + i % 3 / 10)
+    for i in range(4)) + "\n4 packets transmitted, 4 packets received, 0.0% packet loss\n"
+SCAN = "SSID                 BSSID              CHAN RATE  S:N     INT CAPS\n" + "".join(
+    "%-20s 02:00:00:00:02:%02x %4d   54M %3d:0    100 EPS  RSN WME\n" % (n, i, c, q)
+    for i, (n, c, q) in enumerate([
+        ("Workshop", 11, 70), ("Neighbour with a long name", 11, 47), ("Cafe", 11, 43),
+        ("Second floor", 8, 38), ("Printer", 7, 30), ("", 1, 22)]))
+TOOL = {"running": False, "tool": "ping", "secs": 3, "pcap": 0, "out": PING}
+# cut: none, wan (no address), gw or net (outage now); repeater: 0 or 1
+MOCK = {"cut": "none", "repeater": "0"}
 
 # The update page: a real .spfw file is taken and its header shown, nothing
 # is written.  MOCK_UPDATE=write (or another error name) lets it fail.
@@ -170,6 +187,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/api/reboot" and update_state()[1].get("step") == "done":
             UPD.update(t=None, down=time.time() + 8, ver="NetBSD 11.1_STABLE (BCM63381_MD) #"
                        + update_check()["version"].split("#")[1] + ": later")
+        elif self.path == "/api/tool":
+            TOOL.update(tool="scan" if b"tool=scan" in body else "ping",
+                        out=SCAN if b"tool=scan" in body else PING)
+        elif self.path == "/api/mock":  # from the console: cut=net, repeater=1, ...
+            MOCK.update(x.split("=") for x in body.decode().split("&"))
         self.json(200, {"saved": True})
 
     def log_message(self, *args):

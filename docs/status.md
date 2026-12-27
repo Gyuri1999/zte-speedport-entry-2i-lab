@@ -166,3 +166,11 @@ In this order (decided 24 December 2026).
 - Driver: brcmsmac `phy_n.c` has constants to raise the carrier detection threshold with the
   number of false detections (`NPHY_NOISE_*`, from 400 on, `CRSMINPWR` index): a lead for
   the home network, where we count thousands. Not checked how much of it is in the code.
+
+## Built, not in flash: #119 (2026-12-27)
+
+- Dashboard only: the map shows Internet - other router - Speedport - LAN and Wi-Fi with
+  moving traffic, and marks in red the part that broke (from `/api/watch` and the WAN state);
+  "Κανάλια γύρω σου" draws the networks of a scan by channel and compares 1, 6 and 11.
+- Seen with invented data only (`tools/dashboard_mock.py`; `/api/mock` sets cut and repeater).
+- The scan lists six networks also while connected (seen on #118).
