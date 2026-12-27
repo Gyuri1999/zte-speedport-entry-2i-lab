@@ -485,3 +485,23 @@ and the two final states were compared:
 - After the change all receive registers are equal. Left out: auxiliary ADC (table 8, 0xa6, 0xa7), CCK
   transmit filter, noise variance of single tones by channel, a longer TX to RX delay (0x46) that
   belongs to a microcode flag.
+
+### #122 on the router: the fault is still there (2026-12-27)
+
+Written through the panel with the user's yes, starts, joins the home network, `rxgain` 5 in the chip (1d6, 1da: low
+byte de). Same place, home router -59 and -65 dBm on the two chains.
+
+- Ping 239, 240, 240 of 240; DNS 127, 134, 5 of 240; downloads of 8 s: 0, 0, 0, 200 kB. No better than #121.
+- Nothing in `rxset` decides it (clip thresholds at the maximum, carrier sense b0 and f0, 280/283 at 36, old
+  clip gains): the same setting gives 75 and 24, or 28 and 96, of 102. It comes in waves of seconds.
+- Joined as 802.11b only (limit 11): DNS 26, 9, 44 of 240, and the home router sends OFDM at 6 Mb/s
+  all the same.
+- What did change: `rts-me` was 0 in the silences before. Now some samples of about 1.2 s have 82 to 346 RTS,
+  nearly all answered with CTS, and still 0 to 9 data frames. In others there are hardly any RTS. False
+  detections 2400 to 3400 per sample in the silences, 450 to 1000 in the good times.
+- So the missing receiver setup was a real gap, but **not the cause, or not the only one**. The
+  static receive registers are now those of the vendor driver. What it has beyond that: noise and
+  interference adaptation while running, and noise variance of single tones.
+- Not separated yet: a weak or disturbed link from a fault with this router. The OpenWrt beside the
+  Speedport sends on the same channel 11. Next: the Speedport 1 to 2 m from the home router and
+  away from the OpenWrt, same measurements.
