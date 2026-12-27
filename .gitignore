@@ -26,3 +26,4 @@ tools/zte-config-utility/
 .DS_Store
 .claude/
 __pycache__/
+tools/esp32c3_bridge/build/

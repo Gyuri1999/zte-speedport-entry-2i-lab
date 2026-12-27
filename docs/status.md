@@ -170,8 +170,8 @@ In this order (decided 24 December 2026).
 - Stalled downloads from speed.cloudflare.com (TLS up, no answer) are not ours: 7 of 45 through the Speedport,
   5 of 45 at the same time without it. Use other servers as well. Test: `tools/test_lanroute.py`.
 - #128 was written on 27 December and stops at the start: the sysctl setup of `bcmled.c` called `callout_setfunc()`,
-  which takes a lock that `callout_startup()` makes only afterwards. Found by reading the code, not seen on a
-  console. The check of the router looks at the file, not at whether the kernel runs. Fixed in #129 (not run
+  which takes a lock that `callout_startup()` makes only afterwards. Found by reading the code, and seen
+  on the console the next day: TLB miss at address 0 right after `cpu_startup()`, then a halt. The check of the router looks at the file, not at whether the kernel runs. Fixed in #129 (not run
   yet); `tools/test_leds.py` looks for such calls now. Before the next write from the page: a way back without
   the console.
 - New in #128: LEDs and buttons (`hw.led`, seven LEDs on

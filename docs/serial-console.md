@@ -43,6 +43,13 @@ the computer's side (adapter, cable or driver), not in the router.
 On macOS do not set the speed with `stty` and then read with `cat`: the port
 goes back to its old speed when it is opened again.
 
+## An ESP32-C3 as the adapter
+
+A board with an ESP32-C3 and its own USB port works too: `tools/esp32c3_bridge`
+(3.3 V, GND to GND, the pins 20 and 21 to RX and TX in either order; it
+listens first and finds the router's TX by itself). Used on 28 December 2026
+in both directions. It appears as `/dev/cu.usbmodem*`.
+
 ## What it is for
 
 - **Back to the stock firmware:** `tools/return_to_stock.py` types `stock`
