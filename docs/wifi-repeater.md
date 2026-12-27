@@ -329,10 +329,13 @@ Read from the microcode in use (ucode30 784.2), not measured:
     and the fault with it is on our side, probably in the receiver.
   - Same place, gain set 0: a phone on the Wi-Fi of the Speedport has Internet through both
     hops (user's check). **The repeater works.**
-  - #116 (built, computer tests passed, not in flash): `bnw_rxgain_auto()` takes set 0 for a
+  - #116 (in flash since 2026-12-27): `bnw_rxgain_auto()` takes set 0 for a
     near access point and set 3 below -38 dBm; with set 3 it looks at the signal
     again every 60 s, back to set 0 from -33 dBm. The limits are an estimate between two
     measured places (-20 to -25 and about -50 dBm). `rxgain` 4 = automatic (default).
+  - #116 beside the OpenWrt: joined by itself after the restart, set 0 (-21 dBm), 4.73, 5.80,
+    6.47 Mb/s, all of 120 checks good, no 802.11n frames received. The far case of the
+    automatic choice has only been run on the computer.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
