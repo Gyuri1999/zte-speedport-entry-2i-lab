@@ -6,14 +6,16 @@ Keychain (service "speedport-telnet"), or asked for if it is not there.
 Store it once with:
     security add-generic-password -a admin -s speedport-telnet -w
 """
-import getpass, os, socket, subprocess, sys, time
+import atexit, getpass, os, socket, subprocess, sys, time
 
 HOST, PORT, USER = "192.168.1.1", 23, "admin"
 SERVICE = "speedport-telnet"
-TFTP = "192.168.1.2 6969"
+TFTPPORT = 6969
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = ["spkboot.ko", "go.sh"]
 OUT = os.environ.get("TFTP_OUT", LAB + "/loader/tftp/out")
+
+TFTP, server = "", None
 
 def password():
     r = subprocess.run(["security", "find-generic-password", "-a", USER,
@@ -86,19 +88,27 @@ def fetch(s, name):
             return
         print("\n%s was not delivered, trying again" % name, flush=True)
         time.sleep(2)
-    sys.exit("\n%s did not arrive; NetBSD was not started, nothing changed.\n"
-             "Is tools/bench_tftpd.py running?" % name)
+    sys.exit("\n%s did not arrive; NetBSD was not started, nothing changed." % name)
+
+def serve(mine):
+    """the TFTP server for the files, on this computer's address there"""
+    global TFTP, server
+    if server is not None:
+        return
+    TFTP = "%s %d" % (mine, TFTPPORT)
+    server = subprocess.Popen([sys.executable, LAB + "/tools/bench_tftpd.py",
+                               mine, str(TFTPPORT), os.path.dirname(OUT)],
+                              stdout=subprocess.DEVNULL)
+    atexit.register(server.terminate)
+    time.sleep(0.7)
+    if server.poll() is not None:
+        sys.exit("the TFTP server did not start on %s; is another one running?" % TFTP)
 
 def main():
     pw = password()
     for attempt in range(3):
         s = connect()
-        mine, need = s.getsockname()[0], TFTP.split()[0]
-        if HOST == "192.168.1.1" and mine != need:
-            sys.exit("this computer is %s, but the router fetches the files "
-                     "from %s.\nAdd that address and run this again:\n"
-                     "    sudo ifconfig en8 alias %s netmask 255.255.255.0"
-                     % (mine, need, need))
+        serve(s.getsockname()[0])
         expect(s, [b"ogin:"], 30)
         s.sendall(USER.encode() + b"\n")
         expect(s, [b"assword:"], 15)
