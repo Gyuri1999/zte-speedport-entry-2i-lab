@@ -365,3 +365,7 @@ Read from the microcode in use (ucode30 784.2), not measured:
 - Next: the same values while joined to the home network with `tools/uplink_flood.py`,
   still with `rxset`, before any code. If no value brings the answers back, noise
   adaptation is not the cure.
+- 2026-12-27, stopped here: the home network was not saved in the panel (two tries, no fault of the
+  router: the first saved the old name again, the second never reached it). To continue:
+  save it under Wi-Fi, then sweep 0x280, 0x283 and 0x289.
+- Panel, to do: "Αποθηκεύτηκε" stays on the page after later changes to the form and misleads.
