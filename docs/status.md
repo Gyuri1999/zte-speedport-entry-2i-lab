@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #123 in flash, #125 built (27 December). The full
+State of 24 December 2026, kernel #125 in flash (27 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -155,7 +155,7 @@ In this order (decided 24 December 2026).
 - Up to eight saved Wi-Fi networks, the last chosen one first (`/api/wifinet` forgets one).
   They are all in `wpa_up.conf`; wpa_supplicant chooses. Joining another
   network by itself has not been tried on the router.
-- Way in without a cable (#125, tested with `tools/test_fallback.py` only, **not on the router yet**):
+- Way in without a cable (#125 in flash; tested with `tools/test_fallback.py`, **not yet with a real missing network**):
   as a client or repeater, when the network is not found for 90 s (4 minutes after it was joined), `bnw0`
   becomes an access point with our own name and passphrase, and the page offers the networks seen before.
   It looks again after 5 minutes when nobody is on it, 10 with somebody, 30 with the page open; not while
