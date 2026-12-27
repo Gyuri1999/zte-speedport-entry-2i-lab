@@ -493,7 +493,7 @@ and the two final states were compared:
 Written through the panel with the user's yes, starts, joins the home network, `rxgain` 5 in the chip (1d6, 1da: low
 byte de). Same place, home router -59 and -65 dBm on the two chains.
 
-- Ping 239, 240, 240 of 240; DNS 127, 134, 5 of 240; downloads of 8 s: 0, 0, 0, 200 kB. No better than #121.
+- Ping 239, 240, 240 of 240; DNS 127, 134, 5 of 240; downloads of 8 s: 0, 0, 0, 65 kB. No better than #121.
 - Nothing in `rxset` decides it (clip thresholds at the maximum, carrier sense b0 and f0, 280/283 at 36, old
   clip gains): the same setting gives 75 and 24, or 28 and 96, of 102. It comes in waves of seconds.
 - Joined as 802.11b only (limit 11): DNS 26, 9, 44 of 240, and the home router sends OFDM at 6 Mb/s
@@ -511,17 +511,17 @@ byte de). Same place, home router -59 and -65 dBm on the two chains.
 Second place, farther than 1 to 2 m from the home router, distance not measured (2026-12-27, #122, set 5; the router was not switched off):
 
 - Two runs of `ab2`: DNS 218, 232, 187 and 179, 201, 174 of 240; ping 236, 240, 212 and 222, 227, 217. Three downloads:
-  200 kB each in up to 8 s, 0.2 to 0.3 Mb/s. Better than 127, 134, 5 before, far from good.
+  327, 212, 212 kB in 8 s, 0.2 to 0.3 Mb/s. Better than 127, 134, 5 before, far from good.
 - The signal did not rise: rxdbm still -53 to -71, the best chain changing from frame to frame. This fits the
   distance, so it says nothing about a fault of the receiver. The test at 1 to 2 m is still to be done.
 
-### #123 (built, not written): how our own frames end (2026-12-27)
+### #123: how our own frames end (2026-12-27)
 
 - The user cannot move the router, so the test at 1 to 2 m is dropped. Measured at the second place:
   - Sets 5, 3, 0 in turn, four rounds of 3.8 s: 329 of 452, **443 of 443**, 398 of 441. The repeat with 6.6 s:
     set 5 94, 68, 108, 192 of 192, set 3 0, 63, 167, 156. **So the first result was chance**; no set is better.
-  - Announcing 0x1012c: DNS 146, 104, 141 of 240, four downloads 0 kB. With 0x000c after it: 66, 54, 237, two of four
-    downloads 200 kB. No gain; 0x000c stays.
+  - Announcing 0x1012c: DNS 146, 104, 141 of 240, four downloads 0 kB. With 0x000c after it: 66, 54, 237, four
+    downloads 524, 16, 0, 0 kB. No gain; 0x000c stays.
 - The hint is in the samples with #122: 346 RTS for us, 345 CTS sent, 9 data frames. Either the home router
   does not take our CTS, or we miss what follows it.
 - The vendor driver for PHY 17 (seen in the emulator, `wlc_phy_workarounds_nphy`) does two things on the transmit side
@@ -536,3 +536,20 @@ Second place, farther than 1 to 2 m from the home router, distance not measured 
 - #123: both on by default; `hw.bnw0.txset` and the tool `txset` 0 to 3 (1 = longer, 2 = one antenna) switch
   them while running. To do after writing: 0 and 3 in turn, at least 8 phases each, counting data frames after
   each CTS, not only DNS.
+
+Written with the user's yes on 2026-12-27; starts, joins, `txset` 3. **It does not cure the fault.** Second place, 3 and 0 in turn,
+20 phases of 4.6 s in two runs, order reversed in the second:
+
+| | DNS answered | data frames for us | CTS we sent |
+|---|---|---|---|
+| `txset` 3 (as the vendor) | 586 of 1388 | 638 | 3900 |
+| `txset` 0 (as Linux) | 488 of 1388 | 517 | 2288 |
+
+- Single phases go from 14 to 115 of 139 with either, so the difference means nothing. 3 stays, being the vendor's.
+- Downloads of 6 s in turn: with 3: 0, 0, 3915 kB; with 0: 557, 0, 0, 0 kB. So in a good moment the link carries
+  5 Mb/s.
+- Far more CTS than data frames in both cases. Not known: whether the home router sends data after our CTS and we miss
+  it, or does not hear the CTS. An air capture on the OpenWrt answers this (needs the user's yes): share
+  of our CTS followed by data, and at which rate.
+- Correction: the "200 kB" noted for some downloads was the HTTP status 200 in the output of the script, not a size. The
+  numbers above are corrected.
