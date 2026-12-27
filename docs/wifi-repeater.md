@@ -542,8 +542,8 @@ Written with the user's yes on 2026-12-27; starts, joins, `txset` 3. **It does n
 
 | | DNS answered | data frames for us | CTS we sent |
 |---|---|---|---|
-| `txset` 3 (as the vendor) | 586 of 1388 | 638 | 3900 |
-| `txset` 0 (as Linux) | 488 of 1388 | 517 | 2288 |
+| `txset` 3 (as the vendor) | 586 of 1388 | 638 | 3869 |
+| `txset` 0 (as Linux) | 488 of 1388 | 517 | 2289 |
 
 - Single phases go from 14 to 115 of 139 with either, so the difference means nothing. 3 stays, being the vendor's.
 - Downloads of 6 s in turn: with 3: 0, 0, 3915 kB; with 0: 557, 0, 0, 0 kB. So in a good moment the link carries
