@@ -70,7 +70,8 @@ def status():
                  "MQTT_HOST": "homeassistant.lan", "MQTT_PORT": "1883",
                  "MQTT_USER": "speedport"},
         "wifi_psk": True, "wifi_up": True, "wifi_client": False,
-        "wifi_upssid": "", "uplink": "wan0",
+        "wifi_upssid": "Workshop", "uplink": "wan0",
+        "wifi_nets": ["Workshop", "Phone hotspot", "Home"],
         "mqtt_pass": True, "mqtt_up": True, "mqtt_state": "connected",
         "block": "ads.example.com\n",
         "adlist": {"name": "HaGeZi light", "count": "60001", "time": str(now - 86400)},
@@ -80,6 +81,17 @@ def status():
         "limits": ["192.168.1.102 20000 5000"],
         "vpn_up": False, "vpn_key": False, "vpn_handshake": "", "flash": "saved",
     }
+
+def watch():
+    now = int(time.time())
+    b = []
+    for k in range(230, -1, -1):
+        lost = 100 if 118 <= k <= 121 else 22 if k in (60, 61, 15) else 0
+        ms = 110 + 40 * math.sin(k / 17) + (k * 7919) % 45
+        b.append([now // 300 * 300 - k * 300, -1 if lost == 100 else int(ms),
+                  -1 if lost == 100 else int(ms * 2.5), lost])
+    return {"now": now, "down": False, "ntp": now - 4000, "ntp_ms": 12, "b": b,
+            "o": [[now - 36300, 1210, "gw", 0], [now - 18200, 35, "net", 0]]}
 
 TOOL = {"running": False, "tool": "ping", "secs": 3, "pcap": 0,
         "out": "PING 9.9.9.9 (9.9.9.9): 56 data bytes\n" + "".join(
@@ -136,6 +148,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json(200, status())
         if self.path == "/api/tool":
             return self.json(200, TOOL)
+        if self.path == "/api/watch":
+            return self.json(200, watch())
         if self.path == "/api/update":
             if time.time() < UPD["down"]:
                 return self.json(503, {})

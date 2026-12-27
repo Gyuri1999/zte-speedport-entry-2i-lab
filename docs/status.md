@@ -141,3 +141,15 @@ In this order (decided 24 December 2026).
    [wifi-repeater.md](wifi-repeater.md). With a second
    access point on a LAN port, the client mode should already do the same job
    without that loss (not tested).
+
+## Built, not in flash: #118 (2026-12-27)
+
+- `spwatch`: echo requests every 5 s to the gateway, 1.1.1.1 and 9.9.9.9; 24 hours in
+  buckets of 5 minutes and a list of outages (router, gateway or Internet), in RAM only.
+  It also sets the clock by SNTP (pool.ntp.org). `WATCH_ON=no` in router.conf turns it off.
+- Dashboard: graph and outages under "Σταθερότητα σύνδεσης"; the report of the
+  automatic check lists the outages.
+- Up to eight saved Wi-Fi networks, the last chosen one first (`/api/wifinet` forgets one).
+  They are all in `wpa_up.conf`; wpa_supplicant chooses. Joining another
+  network by itself has not been tried on the router.
+- Tests: `tools/test_spwatch.py`, `tools/test_upnets.py`; the page with `tools/dashboard_mock.py`.
