@@ -327,6 +327,12 @@ Read from the microcode in use (ucode30 784.2), not measured:
   - This access point is itself a client of the home network, on the same channel, from the same
     place: 52 to 144 Mbit/s at about -70 dBm. So the home access point sends well,
     and the fault with it is on our side, probably in the receiver.
+  - Same place, gain set 0: a phone on the Wi-Fi of the Speedport has Internet through both
+    hops (user's check). **The repeater works.**
+  - #116 (built, computer tests passed, not in flash): `bnw_rxgain_auto()` takes set 0 for a
+    near access point and set 3 below -38 dBm; with set 3 it looks at the signal
+    again every 60 s, back to set 0 from -33 dBm. The limits are an estimate between two
+    measured places (-20 to -25 and about -50 dBm). `rxgain` 4 = automatic (default).
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
