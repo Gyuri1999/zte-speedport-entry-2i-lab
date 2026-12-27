@@ -309,6 +309,24 @@ Read from the microcode in use (ucode30 784.2), not measured:
     which the BCM43217 cannot receive: it never joins. The panel only says that it is searching; it
     should say that the network is not in range on 2.4 GHz. The test close to the
     access point is still to be done.
+  - 2026-12-27, access point (OpenWrt, MT7603, 2.4 GHz channel 11, WPA2) right beside the
+    Speedport, #115: joined by itself, address 192.168.2.158, no clash. One minute with
+    receive gain set 3: TCP 30/30, DNS 30/30, ping 29/30, page 30/30. But slow:
+
+    | set | Mb/s (one 8 s download each) | bad FCS in 8.5 s | rate of most frames |
+    |---|---|---|---|
+    | 0 | 5.41, 6.41, 7.47, 7.16 | 67, 21, 27, 40 | 54 |
+    | 3 (default) | 0.00, 0.29, 0.69, 0.77 | 342, 1422, 1798, 3033 | 5.5 and 6 |
+    | 1 | 3.13 | 1268 | 54 |
+
+    **Set 3 is wrong for a strong signal** (`rxdbm` -20 with set 0): its thresholds are at the
+    maximum, so probably the gain is not reduced and the receiver saturates. For
+    the hotspot set 3 was better. So no fixed set is right for all: choose
+    by signal strength or by the share of bad frames (for #116).
+  - No HT frames arrived from this access point either.
+  - This access point is itself a client of the home network, on the same channel, from the same
+    place: 52 to 144 Mbit/s at about -70 dBm. So the home access point sends well,
+    and the fault with it is on our side, probably in the receiver.
   - The change from one uplink network to another did not hang the router when it
     was not associated (once).
 - **Fault, #105: the network search on the page ends the uplink**, and it did not
