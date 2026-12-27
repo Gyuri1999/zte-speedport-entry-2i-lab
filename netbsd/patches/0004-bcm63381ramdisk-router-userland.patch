@@ -269,10 +269,10 @@ index 000000000..92bf8fc6e
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/list b/distrib/evbmips/bcm63381ramdisk/list
 new file mode 100644
-index 000000000..786aa0913
+index 000000000..c3e19143c
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/list
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,108 @@
 +#	$NetBSD$
 +
 +SRCDIRS	bin sbin usr.bin usr.sbin
@@ -340,6 +340,7 @@ index 000000000..786aa0913
 +PROG	usr/sbin/spwebd
 +PROG	usr/sbin/spupdate
 +PROG	usr/sbin/spmqtt
++PROG	usr/sbin/spwatch
 +PROG	usr/sbin/hostapd
 +PROG	usr/sbin/wpa_supplicant
 +PROG	usr/sbin/tcpdump
@@ -359,6 +360,7 @@ index 000000000..786aa0913
 +SPECIAL	spdhcpd		srcdir	distrib/evbmips/bcm63381ramdisk/spdhcpd
 +SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
 +SPECIAL	spmqtt		srcdir	distrib/evbmips/bcm63381ramdisk/spmqtt
++SPECIAL	spwatch		srcdir	distrib/evbmips/bcm63381ramdisk/spwatch
 +SPECIAL	spwebd		srcdir	distrib/evbmips/bcm63381ramdisk/spwebd
 +SPECIAL	spupdate	srcdir	distrib/evbmips/bcm63381ramdisk/spupdate
 +SPECIAL	tcpdump		srcdir	external/bsd/tcpdump/bin
@@ -457,10 +459,10 @@ index 000000000..d528ad8cc
 +}
 diff --git a/distrib/evbmips/bcm63381ramdisk/rc.router b/distrib/evbmips/bcm63381ramdisk/rc.router
 new file mode 100644
-index 000000000..ce94396b8
+index 000000000..8c5024c07
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/rc.router
-@@ -0,0 +1,440 @@
+@@ -0,0 +1,494 @@
 +#!/bin/sh
 +#	$NetBSD$
 +#
@@ -589,7 +591,16 @@ index 000000000..ce94396b8
 +	echo $! > /var/run/spmqtt.pid
 +}
 +
++# Is the Internet there, and the clock (SNTP): /tmp/watch.json
++start_watch() {
++	stop spwatch
++	[ "${WATCH_ON:-yes}" = yes ] || return 0
++	spwatch -f >>/tmp/spwatch.log 2>&1 &
++	echo $! > /var/run/spwatch.pid
++}
++
 +WIFI_IF=bnw0
++WIFI_AP2=bnw1	# access point of the repeater
 +VPN_IF=wg0
 +
 +# Speed limits per device, from /etc/limits.conf ("address down up" in
@@ -716,7 +727,11 @@ index 000000000..ce94396b8
 +# of another network.  npf and dhcpcd get a copy of their configuration
 +# with that interface in place of wan0.
 +uplink() {
-+	dhcpcd -x >/dev/null 2>&1
++	# one dhcpcd for each interface: without a name -x finds none of them,
++	# and the one of the WAN port would take the default route back
++	for i in $WAN_IF $WIFI_IF; do
++		[ -f /var/run/dhcpcd/$i.pid ] && dhcpcd -x $i >/dev/null 2>&1
++	done
 +	sleep 1
 +	echo $1 > /tmp/uplink
 +	# see dhcpcd-hook: routes that keep the LAN reachable
@@ -751,17 +766,22 @@ index 000000000..ce94396b8
 +	[ -f /tmp/uplink ] && [ "`cat /tmp/uplink`" = $WIFI_IF ] && \
 +	    uplink $WAN_IF
 +	ifconfig bridge0 destroy 2>/dev/null
++	ifconfig $WIFI_AP2 down 2>/dev/null
 +	ifconfig $WIFI_IF down 2>/dev/null
 +}
 +
 +# Client of another Wi-Fi network (/etc/wpa_up.conf, written by the
 +# dashboard): the Internet comes from there and goes out of the LAN ports.
-+# One radio: no access point of our own at the same time.
++# With WIFI_MODE=repeater there is also an access point of our own.
 +wifi_client() {
 +	wifi_down
 +	[ -f /etc/wpa_up.conf ] || { echo "rc.router: no /etc/wpa_up.conf"; return 1; }
 +	ifconfig $WIFI_IF -mediaopt hostap 2>/dev/null
 +	ifconfig $WIFI_IF media autoselect mode 11g || return 1
++	# the channel of the access point stays set and would be the only one
++	# that is scanned
++	ifconfig $WIFI_IF -chan
++	sysctl -w hw.$WIFI_IF.starate=${WIFI_UPRATE:-0} >/dev/null
 +	wpa_supplicant -D bsd -i $WIFI_IF -c /etc/wpa_up.conf \
 +	    >/tmp/wpa_supplicant.log 2>&1 &
 +	echo $! > /var/run/wpa_supplicant.pid
@@ -772,21 +792,33 @@ index 000000000..ce94396b8
 +		uplink $WIFI_IF
 +		echo "rc.router: Wi-Fi client, Internet from $WIFI_IF"
 +	fi
++	# wpa_supplicant does not bring it up, and does not scan before
++	ifconfig $WIFI_IF up
++	[ "$WIFI_MODE" != repeater ] || wifi_ap $WIFI_AP2
 +}
 +
 +wifi_up() {
-+	[ "$WIFI_MODE" = client ] && { wifi_client; return; }
++	case "$WIFI_MODE" in
++	client|repeater) wifi_client; return ;;
++	esac
 +	wifi_down
++	wifi_ap $WIFI_IF
++}
++
++# Access point on interface $1, bridged with the LAN.  On bnw1 the channel
++# is that of the network bnw0 is in, whatever is configured, and it is on
++# the air only while bnw0 is connected.
++wifi_ap() {
 +	# passphrase: /etc/wifi.psk (written by the dashboard), or /tmp/wifi.psk
 +	WIFI_PSK=
 +	[ -f /tmp/wifi.psk ] && WIFI_PSK=`cat /tmp/wifi.psk`
 +	[ -f /etc/wifi.psk ] && WIFI_PSK=`cat /etc/wifi.psk`
-+	ifconfig $WIFI_IF ssid "$WIFI_SSID" media autoselect mode 11g \
++	ifconfig $1 ssid "$WIFI_SSID" media autoselect mode 11g \
 +	    mediaopt hostap chan $WIFI_CHAN || return 1
 +	if [ -n "$WIFI_PSK" ]; then
 +		# hostapd brings the interface up and does the WPA2 handshake
 +		(umask 077; cat > /tmp/hostapd.conf) <<EOF
-+interface=$WIFI_IF
++interface=$1
 +driver=bsd
 +ssid=$WIFI_SSID
 +wpa=2
@@ -797,15 +829,15 @@ index 000000000..ce94396b8
 +		hostapd $HOSTAPD_FLAGS /tmp/hostapd.conf >/tmp/hostapd.log 2>&1 &
 +		echo $! > /var/run/hostapd.pid
 +		sleep 3
-+		ifconfig $WIFI_IF up	# hostapd leaves it down
++		ifconfig $1 up	# hostapd leaves it down
 +		sec=WPA2
 +	else
-+		ifconfig $WIFI_IF up
++		ifconfig $1 up
 +		sec=open
 +	fi
 +	ifconfig bridge0 create
-+	brconfig bridge0 add $LAN_IF add $WIFI_IF up
-+	echo "rc.router: Wi-Fi $WIFI_SSID ($sec) on channel $WIFI_CHAN, bridged with $LAN_IF"
++	brconfig bridge0 add $LAN_IF add $1 up
++	echo "rc.router: Wi-Fi $WIFI_SSID ($sec) on $1, bridged with $LAN_IF"
 +}
 +
 +case "$1" in
@@ -816,17 +848,40 @@ index 000000000..ce94396b8
 +	esac
 +	exit 0 ;;
 +scan)	# Wi-Fi networks in range, for the dashboard
-+	if [ -f /var/run/hostapd.pid ]; then
++	if [ -f /var/run/hostapd.pid ] && [ ! -f /var/run/wpa_supplicant.pid ]
++	then
 +		echo "AP-MODE"		# the radio is busy as access point
 +	elif [ -f /var/run/wpa_supplicant.pid ]; then
 +		ifconfig $WIFI_IF list scan
 +	else
 +		ifconfig $WIFI_IF -mediaopt hostap 2>/dev/null
-+		ifconfig $WIFI_IF media autoselect mode 11g up
++		ifconfig $WIFI_IF media autoselect mode 11g -chan up
 +		sleep 6
 +		ifconfig $WIFI_IF list scan
 +		ifconfig $WIFI_IF down
 +	fi
++	exit 0 ;;
++radio)	# state of the uplink radio, for the dashboard
++	sysctl hw.$WIFI_IF.starate hw.$WIFI_IF.starx hw.$WIFI_IF.htstats \
++	    hw.$WIFI_IF.ucstat hw.$WIFI_IF.ht hw.$WIFI_IF.stacap \
++	    hw.$WIFI_IF.rxdbm hw.$WIFI_IF.rxdbm0 hw.$WIFI_IF.rxdbm1 \
++	    hw.$WIFI_IF.txset hw.$WIFI_IF.rxgain hw.$WIFI_IF.rxgainregs
++	[ -f /tmp/wpa_supplicant.log ] && tail -n 20 /tmp/wpa_supplicant.log
++	exit 0 ;;
++rxgain)	# set of receive gains, until the next start
++	sysctl -w hw.$WIFI_IF.rxgain=$2 && sysctl hw.$WIFI_IF.rxgainregs
++	exit 0 ;;
++txset)	# how our frames end, for tests
++	sysctl -w hw.$WIFI_IF.txset=$2
++	exit 0 ;;
++wmm)	# WMM and 802.11n on (1) or off (0) from the next association on
++	sysctl -w hw.$WIFI_IF.ht=$2
++	exit 0 ;;
++stacap)	# what we say about ourselves when we join the next time
++	sysctl -w hw.$WIFI_IF.stacap=$2
++	exit 0 ;;
++rxset)	# single values of them, for tests
++	sysctl -w hw.$WIFI_IF.rxset="$2" && sysctl hw.$WIFI_IF.rxgainregs
 +	exit 0 ;;
 +dhcp)	start_dhcp; exit 0 ;;
 +dns)	start_dns; exit 0 ;;
@@ -853,7 +908,7 @@ index 000000000..ce94396b8
 +	exit 0 ;;
 +lan1)	start_lan1
 +	# the Wi-Fi client serves either everything or lan1: start it again
-+	[ "$WIFI_ON" = yes ] && [ "$WIFI_MODE" = client ] && wifi_client
++	[ "$WIFI_ON" = yes ] && [ "$WIFI_MODE" != ap ] && wifi_up
 +	exit 0 ;;
 +'')	;;
 +*)	echo "usage: rc.router [dhcp|dns|web|mqtt|npf|name|wifi on|wifi off]"; exit 1 ;;
@@ -897,16 +952,17 @@ index 000000000..ce94396b8
 +[ "$VPN_ON" = yes ] && vpn_up
 +set_limits
 +start_mqtt
++start_watch
 +
 +echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
 +echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"
 +echo "rc.router: dashboard http://$LAN_IP/"
 diff --git a/distrib/evbmips/bcm63381ramdisk/router.conf b/distrib/evbmips/bcm63381ramdisk/router.conf
 new file mode 100644
-index 000000000..56157bbcf
+index 000000000..bb32be65f
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/router.conf
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,60 @@
 +# Router settings, written by spwebd.
 +# Lives in RAM until the image can store it in flash.
 +HOSTNAME=speedport
@@ -939,7 +995,11 @@ index 000000000..56157bbcf
 +# WIFI_MODE=client: join another network instead (name and passphrase in
 +# /etc/wpa_up.conf, set from the dashboard) and take the Internet from it.
 +WIFI_ON=no
++# WIFI_MODE=repeater: both, on the channel of that network.
 +WIFI_MODE=ap
++# As a client or repeater: highest rate in Mb/s (11, 12, 24, 36, 48 or 54) the other
++# access point may use towards us, 0 = no limit.
++WIFI_UPRATE=0
 +WIFI_SSID=NetBSD-Speedport
 +WIFI_CHAN=6
 +# ISOLATE=yes: the LAN does not reach the network the WAN port is in
@@ -960,6 +1020,9 @@ index 000000000..56157bbcf
 +MQTT_HOST=
 +MQTT_PORT=1883
 +MQTT_USER=
++# Watch the connection (echo requests to the gateway, 1.1.1.1 and 9.9.9.9
++# every 5 s) and set the clock from pool.ntp.org.
++WATCH_ON=yes
 diff --git a/distrib/evbmips/bcm63381ramdisk/spdhcpd/Makefile b/distrib/evbmips/bcm63381ramdisk/spdhcpd/Makefile
 new file mode 100644
 index 000000000..91a5e0c4a
@@ -976,10 +1039,10 @@ index 000000000..91a5e0c4a
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/spdhcpd/spdhcpd.c b/distrib/evbmips/bcm63381ramdisk/spdhcpd/spdhcpd.c
 new file mode 100644
-index 000000000..dda7bdda4
+index 000000000..6c0d603e8
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spdhcpd/spdhcpd.c
-@@ -0,0 +1,720 @@
+@@ -0,0 +1,724 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -1554,8 +1617,12 @@ index 000000000..dda7bdda4
 +	char dev[16];
 +	int n;
 +
-+	if (getifaddrs(&ifa) < 0)
-+		err(1, "getifaddrs");
++	/* fails with ENOMEM when an interface changes while it reads the list */
++	for (n = 0; getifaddrs(&ifa) < 0; n++) {
++		if (errno != ENOMEM || n == 20)
++			err(1, "getifaddrs");
++		usleep(100000);
++	}
 +	for (i = ifa; i != NULL; i = i->ifa_next) {
 +		if (strcmp(i->ifa_name, ifname) != 0 || i->ifa_addr == NULL)
 +			continue;
@@ -3520,23 +3587,555 @@ index 000000000..f55ac2e61
 +	    "next\n");
 +	return 2;
 +}
+diff --git a/distrib/evbmips/bcm63381ramdisk/spwatch/Makefile b/distrib/evbmips/bcm63381ramdisk/spwatch/Makefile
+new file mode 100644
+index 000000000..47f3b8f63
+--- /dev/null
++++ b/distrib/evbmips/bcm63381ramdisk/spwatch/Makefile
+@@ -0,0 +1,8 @@
++#	$NetBSD$
++
++PROG=	spwatch
++MAN=
++BINDIR=	/usr/sbin
++WARNS=	5
++
++.include <bsd.prog.mk>
+diff --git a/distrib/evbmips/bcm63381ramdisk/spwatch/spwatch.c b/distrib/evbmips/bcm63381ramdisk/spwatch/spwatch.c
+new file mode 100644
+index 000000000..a37c04c8a
+--- /dev/null
++++ b/distrib/evbmips/bcm63381ramdisk/spwatch/spwatch.c
+@@ -0,0 +1,508 @@
++/*	$NetBSD$	*/
++
++/*
++ * spwatch: is the Internet there?  Every 5 seconds an echo request to the
++ * gateway and to two addresses on the Internet; what came back is kept for
++ * 24 hours in buckets of 5 minutes, with a list of the outages.  It also sets
++ * the clock by SNTP, since the router has no battery for it.
++ *
++ *	spwatch [-f] [-n ntp-server]
++ *
++ * Everything is written to /tmp/watch.json for the dashboard and is lost at
++ * a restart: the flash is not worn out for it.  Times are kept by the
++ * monotonic clock, so they stay right when the clock is set.
++ */
++
++#include <sys/param.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++
++#include <netinet/in.h>
++#include <arpa/inet.h>
++
++#include <err.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <netdb.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#ifndef __NetBSD__		/* so that it can be tried on the build host */
++#define SOCK_CLOEXEC	0
++#define ICMP_SOCK	SOCK_DGRAM
++#else
++#define ICMP_SOCK	SOCK_RAW
++#endif
++
++#define WANSTATE	"/tmp/wan.state"
++#define OUTFILE		"/tmp/watch.json"
++#define PERIOD		5		/* s between two rounds */
++#define ANSWER		2000		/* ms to wait for the answers */
++#define BUCKET		300		/* s */
++#define NBUCKET		288		/* 24 hours */
++#define NOUT		50
++#define FAILS		3		/* rounds without an answer: outage */
++#define GRACE		90		/* s for the first connection */
++#define NTP_AGAIN	(6 * 3600)
++#define NTP_RETRY	60
++#define NTP_UNIX	2208988800U
++#define NTP_OLDEST	1767225600	/* 2026: earlier is not believed */
++
++struct bucket {
++	time_t		start;		/* monotonic; 0: not used */
++	uint32_t	sum, max;	/* 0.1 ms */
++	uint32_t	rounds;		/* with an answer */
++	uint32_t	sent, got;	/* requests, answers */
++};
++
++struct outage {
++	time_t		start, end;	/* monotonic; end 0: not over */
++	const char	*kind;
++};
++
++static struct bucket	bk[NBUCKET];
++static struct outage	outs[NOUT];
++static int		nout;		/* all since the start */
++static int		fails;
++static bool		seen;		/* the Internet was there once */
++static time_t		began;
++static time_t		failstart;
++static const char	*failkind;
++static time_t		ntp_at;		/* monotonic; 0: never */
++static long		ntp_ms;
++static volatile sig_atomic_t stop;
++
++static time_t
++mono(void)
++{
++	struct timespec ts;
++
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return ts.tv_sec + 1;		/* never 0 */
++}
++
++static int64_t
++mono_us(void)
++{
++	struct timespec ts;
++
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
++}
++
++/*
++ * One round: lat the best answer from the Internet in 0.1 ms or -1, lost of
++ * sent requests; up what dhcpcd says, gw whether the gateway answered.
++ */
++static void
++record(time_t now, int lat, u_int sent, u_int got, bool up, bool gw)
++{
++	struct bucket *b = &bk[now / BUCKET % NBUCKET];
++	time_t start = now / BUCKET * BUCKET;
++
++	if (began == 0)
++		began = now;
++	if (lat >= 0)
++		seen = true;
++	else if (!seen && now - began < GRACE)
++		return;
++	if (start == 0)
++		start = 1;
++	if (b->start != start) {
++		memset(b, 0, sizeof(*b));
++		b->start = start;
++	}
++	b->sent += sent;
++	if (lat >= 0) {
++		b->sum += (uint32_t)lat;
++		b->rounds++;
++		if ((uint32_t)lat > b->max)
++			b->max = (uint32_t)lat;
++	}
++	b->got += got;
++
++	if (lat >= 0) {
++		if (fails >= FAILS && nout > 0)
++			outs[(nout - 1) % NOUT].end = now;
++		fails = 0;
++		return;
++	}
++	if (fails++ == 0)
++		failstart = now;
++	/* the nearest thing that fails */
++	failkind = !up ? "wan" : !gw ? "gw" : "net";
++	if (fails == FAILS) {
++		outs[nout % NOUT].start = failstart;
++		outs[nout % NOUT].end = 0;
++		outs[nout % NOUT].kind = failkind;
++		nout++;
++	}
++}
++
++static void
++output(FILE *f, time_t now, time_t wall)
++{
++	const char *sep = "";
++
++	fprintf(f, "{\"now\":%lld,\"down\":%s,\"ntp\":%lld,\"ntp_ms\":%ld,"
++	    "\"b\":[", (long long)wall, fails >= FAILS ? "true" : "false",
++	    ntp_at ? (long long)(wall - (now - ntp_at)) : 0LL, ntp_ms);
++	for (int k = NBUCKET - 1; k >= 0; k--) {
++		time_t t = now - (time_t)k * BUCKET;
++
++		if (t <= 0)
++			continue;
++		const int i = (int)(t / BUCKET % NBUCKET);
++		const struct bucket *b = &bk[i];
++		time_t start = t / BUCKET * BUCKET;
++
++		if (b->start != (start ? start : 1) || b->sent == 0)
++			continue;
++		/* time, mean and highest 0.1 ms (-1: no answer), loss in % */
++		fprintf(f, "%s[%lld,%ld,%ld,%u]", sep,
++		    (long long)(wall - (now - b->start)),
++		    b->rounds ? (long)(b->sum / b->rounds) : -1L,
++		    b->rounds ? (long)b->max : -1L,
++		    (b->sent - b->got) * 100 / b->sent);
++		sep = ",";
++	}
++	fprintf(f, "],\"o\":[");
++	sep = "";
++	for (int i = nout > NOUT ? nout - NOUT : 0; i < nout; i++) {
++		const struct outage *o = &outs[i % NOUT];
++
++		fprintf(f, "%s[%lld,%lld,\"%s\",%d]", sep,
++		    (long long)(wall - (now - o->start)),
++		    (long long)((o->end ? o->end : now) - o->start), o->kind,
++		    o->end == 0);
++		sep = ",";
++	}
++	fprintf(f, "]}\n");
++}
++
++static void
++save(void)
++{
++	FILE *f = fopen(OUTFILE ".new", "w");
++
++	if (f == NULL)
++		return;
++	output(f, mono(), time(NULL));
++	if (fclose(f) == 0)
++		rename(OUTFILE ".new", OUTFILE);
++	else
++		unlink(OUTFILE ".new");
++}
++
++/* state and gateway of the uplink, from dhcpcd-hook */
++static bool
++wan_state(struct in_addr *gw)
++{
++	char l[256];
++	bool up = false;
++	FILE *f = fopen(WANSTATE, "r");
++
++	gw->s_addr = 0;
++	if (f == NULL)
++		return false;
++	while (fgets(l, sizeof(l), f) != NULL) {
++		l[strcspn(l, " \n")] = '\0';
++		if (strcmp(l, "state=up") == 0)
++			up = true;
++		else if (strncmp(l, "router=", 7) == 0)
++			(void)inet_pton(AF_INET, l + 7, gw);
++	}
++	fclose(f);
++	return up;
++}
++
++static uint16_t
++cksum(const uint8_t *p, size_t len)
++{
++	uint32_t s = 0;
++
++	for (; len > 1; p += 2, len -= 2)
++		s += (uint32_t)p[0] << 8 | p[1];
++	while (s >> 16)
++		s = (s & 0xffff) + (s >> 16);
++	return (uint16_t)~s;
++}
++
++/*
++ * Echo request: 8 bytes of header, 8 bytes that only we know.  The answer
++ * is one of ours if address, sequence number and these bytes are right.
++ */
++static void
++ping_send(int s, struct in_addr to, uint16_t id, uint16_t seq,
++    const uint8_t *cookie)
++{
++	struct sockaddr_in sin;
++	uint8_t p[16] = { 8 };
++	uint16_t c;
++
++	p[4] = id >> 8; p[5] = id & 0xff;
++	p[6] = seq >> 8; p[7] = seq & 0xff;
++	memcpy(p + 8, cookie, 8);
++	c = cksum(p, sizeof(p));
++	p[2] = c >> 8; p[3] = c & 0xff;
++	memset(&sin, 0, sizeof(sin));
++	sin.sin_family = AF_INET;
++	sin.sin_addr = to;
++	(void)sendto(s, p, sizeof(p), 0, (struct sockaddr *)&sin, sizeof(sin));
++}
++
++static bool
++ping_match(const uint8_t *p, size_t len, uint16_t seq, const uint8_t *cookie)
++{
++	size_t hl;
++
++	if (len < 20 || (p[0] >> 4) != 4)
++		return false;
++	hl = (size_t)(p[0] & 15) * 4;
++	if (hl < 20 || len < hl + 16)
++		return false;
++	p += hl;
++	return p[0] == 0 && p[1] == 0 && (p[6] << 8 | p[7]) == seq &&
++	    memcmp(p + 8, cookie, 8) == 0;
++}
++
++static void
++ping_round(int s)
++{
++	static uint16_t seq;
++	struct in_addr to[3];		/* gateway, two on the Internet */
++	bool have[3] = { false, false, false }, up;
++	uint8_t cookie[8], buf[256];
++	struct sockaddr_in from;
++	socklen_t fl;
++	struct pollfd pfd = { .fd = s, .events = POLLIN };
++	int64_t t0, left;
++	int best = -1;
++	ssize_t n;
++
++	up = wan_state(&to[0]);
++	inet_pton(AF_INET, "1.1.1.1", &to[1]);
++	inet_pton(AF_INET, "9.9.9.9", &to[2]);
++	have[0] = to[0].s_addr == 0;
++	arc4random_buf(cookie, sizeof(cookie));
++	seq++;
++	t0 = mono_us();
++	for (int i = 0; i < 3; i++)
++		if (!have[i])
++			ping_send(s, to[i], (uint16_t)getpid(), seq, cookie);
++	if (to[0].s_addr == 0)
++		up = false;
++	while (!stop && !(have[0] && have[1] && have[2]) &&
++	    (left = ANSWER - (mono_us() - t0) / 1000) > 0) {
++		if (poll(&pfd, 1, (int)left) <= 0)
++			continue;
++		fl = sizeof(from);
++		n = recvfrom(s, buf, sizeof(buf), 0,
++		    (struct sockaddr *)&from, &fl);
++		if (n <= 0 || !ping_match(buf, (size_t)n, seq, cookie))
++			continue;
++		for (int i = 0; i < 3; i++) {
++			if (have[i] || from.sin_addr.s_addr != to[i].s_addr)
++				continue;
++			have[i] = true;
++			if (i > 0 && best < 0)
++				best = (int)((mono_us() - t0) / 100);
++		}
++	}
++	record(mono(), best, 2, (u_int)have[1] + have[2], up,
++	    have[0] && to[0].s_addr != 0);
++}
++
++/* the "since" of the uplink moves with the clock */
++static void
++move_since(const char *path, long long by)
++{
++	char l[256], tmp[64];
++	FILE *f, *o;
++
++	if ((f = fopen(path, "r")) == NULL)
++		return;
++	snprintf(tmp, sizeof(tmp), "%s.w", path);
++	if ((o = fopen(tmp, "w")) == NULL) {
++		fclose(f);
++		return;
++	}
++	while (fgets(l, sizeof(l), f) != NULL) {
++		if (strncmp(l, "since=", 6) == 0)
++			fprintf(o, "since=%lld\n", atoll(l + 6) + by);
++		else
++			fputs(l, o);
++	}
++	fclose(f);
++	if (fclose(o) == 0)
++		rename(tmp, path);
++	else
++		unlink(tmp);
++}
++
++/*
++ * The answer of an SNTP server: us to add to our clock.  tx is what we sent
++ * as transmit time (random), t1 and t4 our clock then and now, in us.
++ */
++static bool
++ntp_parse(const uint8_t *p, size_t len, const uint8_t *tx, int64_t t1,
++    int64_t t4, int64_t *off)
++{
++	int64_t t[2];
++
++	if (len < 48 || (p[0] & 7) != 4 || (p[0] >> 6) == 3 || p[1] == 0 ||
++	    p[1] > 15 || memcmp(p + 24, tx, 8) != 0)
++		return false;
++	for (int i = 0; i < 2; i++) {
++		const uint8_t *q = p + 32 + 8 * i;
++		uint32_t s = (uint32_t)q[0] << 24 | q[1] << 16 | q[2] << 8 |
++		    q[3];
++		uint32_t f = (uint32_t)q[4] << 24 | q[5] << 16 | q[6] << 8 |
++		    q[7];
++		int64_t u = (int64_t)s - NTP_UNIX;
++
++		if (u < 0)
++			u += (int64_t)1 << 32;		/* after 2036 */
++		if (u < NTP_OLDEST)
++			return false;
++		t[i] = u * 1000000 + (int64_t)(((uint64_t)f * 1000000) >> 32);
++	}
++	*off = ((t[0] - t1) + (t[1] - t4)) / 2;
++	return true;
++}
++
++static int64_t
++wall_us(void)
++{
++	struct timeval tv;
++
++	gettimeofday(&tv, NULL);
++	return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
++}
++
++static bool
++ntp_set(const char *server)
++{
++	struct addrinfo hints, *ai;
++	struct pollfd pfd;
++	struct timeval tv;
++	uint8_t q[48] = { 0x23 }, a[128];	/* version 4, client */
++	int64_t t1, m1, off;
++	ssize_t n;
++	int s;
++
++	memset(&hints, 0, sizeof(hints));
++	hints.ai_family = AF_INET;
++	hints.ai_socktype = SOCK_DGRAM;
++	if (getaddrinfo(server, "123", &hints, &ai) != 0)
++		return false;
++	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++	if (s < 0 || connect(s, ai->ai_addr, ai->ai_addrlen) < 0) {
++		freeaddrinfo(ai);
++		if (s >= 0)
++			close(s);
++		return false;
++	}
++	freeaddrinfo(ai);
++	arc4random_buf(q + 40, 8);
++	t1 = wall_us();
++	m1 = mono_us();
++	n = send(s, q, sizeof(q), 0);
++	pfd.fd = s;
++	pfd.events = POLLIN;
++	if (n != sizeof(q) || poll(&pfd, 1, 3000) <= 0)
++		n = -1;
++	else
++		n = recv(s, a, sizeof(a), 0);
++	close(s);
++	if (n < 0 || !ntp_parse(a, (size_t)n, q + 40, t1,
++	    t1 + (mono_us() - m1), &off))
++		return false;
++	ntp_ms = (long)(off / 1000);
++	ntp_at = mono();
++#ifdef __NetBSD__
++	if (off > -500000 && off < 500000) {
++		tv.tv_sec = off / 1000000;
++		tv.tv_usec = (suseconds_t)(off % 1000000);
++		if (tv.tv_usec < 0) {
++			tv.tv_sec--;
++			tv.tv_usec += 1000000;
++		}
++		(void)adjtime(&tv, NULL);
++	} else {
++		t1 = wall_us() + off;
++		tv.tv_sec = t1 / 1000000;
++		tv.tv_usec = (suseconds_t)(t1 % 1000000);
++		if (settimeofday(&tv, NULL) != 0) {
++			warn("settimeofday");
++			ntp_at = 0;
++			return false;
++		}
++		move_since(WANSTATE, off / 1000000);
++		move_since("/tmp/wan2.state", off / 1000000);
++	}
++#else
++	(void)tv;
++#endif
++	printf("clock: %s, off by %ld ms\n", server, ntp_ms);
++	fflush(stdout);
++	return true;
++}
++
++static void
++onsig(int sig)
++{
++
++	stop = 1;
++}
++
++int
++main(int argc, char **argv)
++{
++	static const char *servers[] = { "pool.ntp.org",
++	    "time.cloudflare.com" };
++	const char *own = NULL;
++	bool fg = false;
++	time_t next, ntp_next = 0;
++	int c, s, turn = 0;
++
++	while ((c = getopt(argc, argv, "fn:")) != -1)
++		switch (c) {
++		case 'f':	fg = true; break;
++		case 'n':	own = optarg; break;
++		default:
++			fprintf(stderr, "usage: spwatch [-f] [-n server]\n");
++			return 1;
++		}
++	if ((s = socket(AF_INET, ICMP_SOCK | SOCK_CLOEXEC, IPPROTO_ICMP)) < 0)
++		err(1, "socket");
++	if (!fg && daemon(0, 0) < 0)
++		err(1, "daemon");
++	signal(SIGTERM, onsig);
++	signal(SIGINT, onsig);
++	signal(SIGPIPE, SIG_IGN);
++
++	while (!stop) {
++		next = mono() + PERIOD;
++		ping_round(s);
++		if (fails == 0 && mono() >= ntp_next) {
++			const char *sv = own ? own : servers[turn++ % 2];
++
++			ntp_next = mono() + (ntp_set(sv) ? NTP_AGAIN :
++			    NTP_RETRY);
++			next = mono() + PERIOD;
++		}
++		save();
++		while (!stop && mono() < next)
++			sleep(1);
++	}
++	unlink(OUTFILE);
++	return 0;
++}
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwebd.html b/distrib/evbmips/bcm63381ramdisk/spwebd.html
 new file mode 100644
-index 000000000..026416dda
+index 000000000..a191b572c
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwebd.html
-@@ -0,0 +1,760 @@
+@@ -0,0 +1,869 @@
 +<!doctype html>
 +<html lang="el">
 +<head>
 +<meta charset="utf-8">
 +<meta name="viewport" content="width=device-width, initial-scale=1">
 +<title>Speedport · NetBSD</title>
++<script>
++(function(d){var g=function(k,v){try{return localStorage.getItem(k)||v}catch(e){return v}},m=window.matchMedia?matchMedia('(prefers-color-scheme:dark)'):{matches:false};
++window.look=function(){var t=g('sptheme','cat'),o=g('spmode','auto');d.dataset.theme=t;
++if(t==='term'||o==='dark'||(o==='auto'&&m.matches))d.dataset.dark='';else delete d.dataset.dark;return [t,o]};
++look();if(m.addEventListener)m.addEventListener('change',look)})(document.documentElement);
++</script>
 +<style>
-+:root{--bg:#f6f1ea;--panel:#fffdf9;--ink:#2b2420;--muted:#7a6d63;--line:#e6dccf;--accent:#e07a3f;--soft:#fbe6d8;
-+--good:#3f9b6b;--bad:#c8463c;--fur:#f0a15c;--furd:#c9743a;--belly:#fde9d2;--nose:#d9566b;--eye:#2b2420}
-+@media (prefers-color-scheme:dark){:root{--bg:#191513;--panel:#231d1a;--ink:#f3e9de;--muted:#a8998c;--line:#3a302a;
-+--accent:#f0935a;--soft:#3b2a20;--good:#5fc08c;--bad:#ee6f63;--fur:#e89b5a;--furd:#b9652f;--belly:#f6dcc0;--eye:#1b1512}}
++:root{color-scheme:light;--bg:#f6f1ea;--panel:#fffdf9;--ink:#2b2420;--muted:#6f6259;--line:#e6dccf;--accent:#b8501b;--soft:#fbe6d8;--good:#237a51;--bad:#b93a30;--on:#fff;--dl:#c4581f;--ul:#2a78b8;--r:16px;--rs:10px;--fur:#f0a15c;--furd:#c9743a;--belly:#fde9d2;--nose:#d9566b;--eye:#2b2420}
++:root[data-dark]{color-scheme:dark;--bg:#191513;--panel:#231d1a;--ink:#f3e9de;--muted:#a8998c;--line:#3a302a;--accent:#f0935a;--soft:#3b2a20;--good:#5fc08c;--bad:#ee6f63;--on:#24140a;--dl:#e07a3f;--ul:#3a93c9;--fur:#e89b5a;--furd:#b9652f;--belly:#f6dcc0;--eye:#1b1512}
 +*{box-sizing:border-box}
 +body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif}
 +.wrap{max-width:1020px;margin:0 auto;padding:18px 16px 40px}
@@ -3545,7 +4144,7 @@ index 000000000..026416dda
 +h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px}
 +.sp{flex:1}.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:13px}
 +.dot{width:9px;height:9px;border-radius:50%;background:var(--muted)}.dot.good{background:var(--good)}.dot.bad{background:var(--bad)}
-+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px;min-width:0}
++.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:14px;min-width:0}
 +.hero{display:grid;grid-template-columns:170px 1fr;gap:16px;align-items:center}
 +.cat{width:100%;max-width:170px;display:block;margin:0 auto;overflow:visible}
 +.cat .fur{fill:var(--fur)}.cat .dark{fill:var(--furd)}.cat .belly{fill:var(--belly)}.cat .nose{fill:var(--nose)}
@@ -3569,23 +4168,29 @@ index 000000000..026416dda
 +.scroll{overflow-x:auto}
 +form .row{display:grid;grid-template-columns:190px 1fr;gap:10px;align-items:center;margin-bottom:10px}
 +label{color:var(--muted);font-size:14px}
-+input[type=text],input[type=password],select{width:100%;font:inherit;padding:7px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
++input[type=text],input[type=password],select{width:100%;font:inherit;padding:7px 10px;border-radius:var(--rs);border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 +input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
-+button{font:inherit;color:#fff;background:var(--accent);border:1px solid var(--accent);border-radius:10px;padding:7px 14px;cursor:pointer}
++button{font:inherit;color:var(--on);background:var(--accent);border:1px solid var(--accent);border-radius:var(--rs);padding:7px 14px;cursor:pointer}
 +.tools{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}button.alt{background:none;color:var(--accent)}
-+pre.out{margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border:1px solid var(--line);border-radius:10px;white-space:pre-wrap;word-break:break-all}
-+.map{width:100%;min-width:600px;height:auto;display:block}.map text{font:600 13px sans-serif;fill:var(--ink)}.map text.s{font:11px sans-serif;fill:var(--muted)}.map text.r{font:11px ui-monospace,Menlo,monospace;fill:var(--muted)}
++pre.out{margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border:1px solid var(--line);border-radius:var(--rs);white-space:pre-wrap;word-break:break-all}
++.map{width:100%;min-width:560px;height:auto;display:block}.map text{font:600 13px sans-serif;fill:var(--ink)}.map text.s{font:11px sans-serif;fill:var(--muted)}.map text.r{font:11px ui-monospace,Menlo,monospace;fill:var(--muted)}
 +.map rect{fill:var(--bg);stroke:var(--line);stroke-width:1.5}.map rect.core{fill:var(--soft);stroke:var(--accent)}
 +.wire{fill:none;stroke:var(--line);stroke-width:1}.flow{fill:none;stroke-linecap:round;stroke-dasharray:1 13;stroke-width:3;opacity:.18;transition:stroke-width .6s,opacity .6s}
 +.flow.on{opacity:1;animation:flow 2s linear infinite}.flow.rev.on{animation-direction:reverse}@keyframes flow{to{stroke-dashoffset:-14}}
-+.fd{stroke:var(--accent)}.fu{stroke:var(--good)}.k{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}.fdk{background:var(--accent)}.fuk{background:var(--good)}
++.fd{stroke:var(--dl)}.fu{stroke:var(--ul)}.k{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}.fdk{background:var(--dl)}.fuk{background:var(--ul)}
++.wire{transition:stroke .4s}.wire.idk{stroke-dasharray:3 5}.wire.bad{stroke:var(--bad);stroke-width:3;stroke-dasharray:7 6}.cut{display:none}.cut.on{display:inline}.cut circle{fill:var(--bad)}.cut path{stroke:var(--panel);stroke-width:2.2;stroke-linecap:round;fill:none}
++.cut.on circle{animation:beat 1.2s ease-in-out infinite}@keyframes beat{50%{r:13px}}.map .ico{fill:none;stroke:var(--accent);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.ears{fill:var(--fur);stroke:var(--accent);stroke-width:1.5;stroke-linejoin:round;display:none}[data-theme=cat] .ears{display:inline}
++.map{transition:opacity .4s}.map.dim{opacity:.35}.map.dim .flow{animation-play-state:paused}.mapst{display:flex;align-items:center;justify-content:center;gap:9px;font-weight:600;margin:4px 0 10px;text-align:center}.mapst .dot{flex:none}
++.chg{width:100%;height:auto;display:block}.chg text{font:11px sans-serif;fill:var(--muted)}.chg text.n{fill:var(--ink);font-weight:600;paint-order:stroke;stroke:var(--panel);stroke-width:3px;stroke-linejoin:round}.chg .ax{stroke:var(--line);stroke-width:1}
++.chg .ap{fill:var(--muted);fill-opacity:.12;stroke:var(--muted);stroke-width:1.5;transform-origin:50% 100%;animation:grow .7s cubic-bezier(.2,.8,.3,1) backwards}.chg .ap.me{fill:var(--accent);fill-opacity:.22;stroke:var(--accent);stroke-width:2}.chg .ap:hover{fill-opacity:.4}@keyframes grow{from{transform:scaleY(0)}}
++.chq{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}.chq>div{border:1px solid var(--line);border-radius:var(--rs);padding:8px 10px;font-size:13px}.chq b{display:block}.chq .bar{margin-top:6px}.chq .best{border-color:var(--good)}.chq .best b{color:var(--good)}
 +.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;margin:8px 0 4px}.legend .muted{color:var(--muted);margin-left:auto}
-+.graph{width:100%;height:110px;display:block;border-bottom:1px solid var(--line)}.graph .ga{fill:var(--soft);stroke:none}.graph .gl{fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
++.graph{width:100%;height:110px;display:block;border-bottom:1px solid var(--line)}.graph .ga{fill:var(--soft);stroke:none}.graph .gx{stroke:var(--muted);stroke-width:1;vector-effect:non-scaling-stroke}.graph .gl{fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 +.gauges{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:12px;font-size:13px}.gauge{display:flex;align-items:center;gap:8px;flex:1;min-width:190px}.gauge span{color:var(--muted);min-width:56px}
 +.bar{flex:1;height:8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .8s ease,background .4s}.bar i.hot{background:var(--bad)}
 +.devs{display:grid;gap:6px}.dv{display:grid;grid-template-columns:minmax(110px,1.2fr) 2fr minmax(150px,auto);gap:10px;align-items:center;font-size:13px}
 +.dv .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dv .nm small{color:var(--muted);margin-left:6px}.dv .bars{display:grid;gap:3px}
-+.dv .bars i{display:block;height:6px;min-width:2px;width:0;border-radius:99px;background:var(--accent);transition:width .9s ease}.dv .bars i.u{background:var(--good)}
++.dv .bars i{display:block;height:6px;min-width:2px;width:0;border-radius:99px;background:var(--dl);transition:width .9s ease}.dv .bars i.u{background:var(--ul)}
 +.dv .rt{text-align:right;font:12px ui-monospace,Menlo,monospace;color:var(--muted);white-space:nowrap}
 +.nets{display:grid;gap:4px;margin:6px 0 10px;max-height:230px;overflow:auto}.nets button{display:grid;grid-template-columns:1fr auto auto auto;gap:10px;align-items:center;text-align:left;background:var(--bg);color:var(--ink);border-color:var(--line);padding:6px 10px;font-size:13px}
 +.nets button:hover{border-color:var(--accent)}.nets small{color:var(--muted)}.sig{display:inline-flex;gap:2px;align-items:flex-end;height:12px}.sig i{width:3px;background:var(--line);border-radius:1px}.sig i.on{background:var(--good)}
@@ -3600,13 +4205,13 @@ index 000000000..026416dda
 +footer{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
 +@media (max-width:760px){.hero,.grid,form .row{grid-template-columns:1fr}}
 +.ports{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-+.port{border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
++.port{border:1px solid var(--line);border-radius:var(--rs);padding:10px;text-align:center}
 +.port b{display:block;font-size:15px}.port span{font-size:13px;color:var(--muted)}
 +.port.on{border-color:var(--good);background:color-mix(in srgb,var(--good) 10%,transparent)}
 +.port .role{display:inline-block;margin-top:4px;padding:1px 8px;border-radius:999px;background:var(--soft);font-size:12px;color:var(--ink)}
-+.port.wan .role{background:var(--accent);color:#fff}
++.port.wan .role{background:var(--accent);color:var(--on)}
 +.hide{display:none!important}
-+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0}.tabs button{background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 14px;font:inherit;font-size:14px;cursor:pointer}.tabs button:hover{color:var(--ink);border-color:var(--accent)}.tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:#fff}
++.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0}.tabs button{background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 14px;font:inherit;font-size:14px;cursor:pointer}.tabs button:hover{color:var(--ink);border-color:var(--accent)}.tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:var(--on)}
 +.tabhide{display:none!important}
 +.dsum{display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 14px}.dsum div{flex:1;min-width:110px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}.dsum b{display:block;font-size:26px;line-height:1.1}.dsum span{font-size:12px;color:var(--muted)}
 +.dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
@@ -3616,12 +4221,21 @@ index 000000000..026416dda
 +.dcard .kd{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}.dcard .kd.iot{background:var(--soft);border-color:var(--accent);color:var(--accent)}.dcard .kd.normal{border-color:var(--good);color:var(--good)}
 +.dcard .sub{font:12px ui-monospace,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}.dcard .ven{font-size:12px;color:var(--muted)}
 +.dcard .ctl{display:flex;gap:6px;align-items:center;margin-top:3px}.dcard select{font-size:12px;padding:3px 6px;flex:1;min-width:0}.dcard .ctl button{font-size:12px;padding:3px 9px}
-+[data-theme=plain] .hero,[data-theme=pro] .hero{display:none!important}
-+[data-theme=pro]{--bg:#f3f5f8;--panel:#fff;--ink:#17202b;--muted:#5d6b7a;--line:#d9e0e8;--accent:#1f6feb;--soft:#e4eeff;--good:#1a7f4b;--bad:#c62f2f}
-+[data-theme=pro] .panel{border-radius:6px}[data-theme=pro] button,[data-theme=pro] input,[data-theme=pro] select,[data-theme=pro] .port{border-radius:4px}
-+[data-theme=pro] body{font-family:Inter,"Helvetica Neue",Arial,sans-serif}[data-theme=pro] .big{font-size:22px;font-weight:600}
-+[data-theme=pro] footer{visibility:hidden}
-+@media (prefers-color-scheme:dark){[data-theme=pro]{--bg:#0d1117;--panel:#161b22;--ink:#e6edf3;--muted:#8b98a5;--line:#2b3440;--accent:#4c8dff;--soft:#172a45;--good:#3fb950;--bad:#f85149}}
++[data-theme]:not([data-theme=cat]) .hero{display:none!important}
++[data-theme=pro]{--bg:#f3f5f8;--panel:#fff;--ink:#17202b;--muted:#5d6b7a;--line:#d9e0e8;--accent:#1f6feb;--soft:#e4eeff;--good:#1a7f4b;--bad:#c62f2f;--on:#fff;--dl:#1f6feb;--ul:#c2571a}
++[data-theme=pro][data-dark]{--bg:#0d1117;--panel:#161b22;--ink:#e6edf3;--muted:#8b98a5;--line:#2b3440;--accent:#6ba1ff;--soft:#172a45;--good:#3fb950;--bad:#f85149;--on:#08142a;--dl:#4c8dff;--ul:#d0762a}
++[data-theme=pro]{--r:6px;--rs:4px}[data-theme=pro] body{font-family:Inter,"Helvetica Neue",Arial,sans-serif}[data-theme=pro] .big{font-size:22px;font-weight:600}[data-theme=pro] .tabs button{border-radius:4px}
++[data-theme=sea]{--bg:#eaf4f8;--panel:#fff;--ink:#10303f;--muted:#4f6b7a;--line:#cfe1ea;--accent:#0a6c9f;--soft:#d9eef8;--good:#17685d;--bad:#b93a30;--on:#fff;--dl:#0b76b0;--ul:#c2571a;--r:20px;--rs:12px}
++[data-theme=sea][data-dark]{--bg:#0a1720;--panel:#10212c;--ink:#e2f1f8;--muted:#8fabba;--line:#21404f;--accent:#4cb8e6;--soft:#12384a;--good:#4fc3a1;--bad:#f0776b;--on:#04202e;--dl:#2f9bd0;--ul:#d0762a}
++[data-theme=sea] body{background:linear-gradient(180deg,var(--soft),var(--bg) 60px) no-repeat var(--bg)}
++[data-theme=term][data-dark]{--bg:#050805;--panel:#0a100b;--ink:#c9f2d3;--muted:#6fa57d;--line:#1d3a25;--accent:#3ddc6a;--soft:#0f2616;--good:#3ddc6a;--bad:#ff6b5e;--on:#031006;--dl:#2fae58;--ul:#3f8fe0;--r:0px;--rs:0px}
++[data-theme=term] body{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px}[data-theme=term] h2::before{content:"$ "}[data-theme=term] h2{letter-spacing:0;text-transform:none;color:var(--accent)}[data-theme=term] .pill,[data-theme=term] select.theme,[data-theme=term] .tabs button{border-radius:0}[data-theme=term] #mode{display:none}[data-theme=term] .map text{font-family:ui-monospace,Menlo,Consolas,monospace}
++[data-theme]:not([data-theme=cat]) .paw{display:none}
++.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:0;padding:0;overflow:hidden}.kpis h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
++.kpi{padding:14px 16px;border-left:1px solid var(--line);min-width:0}.kpi:nth-of-type(1){border-left:0}.kpi span{display:block;font-size:12px;color:var(--muted)}.kpi b{display:block;font-size:20px;line-height:1.3;overflow-wrap:anywhere}.kpi b.bad{color:var(--bad)}
++html[data-at]:not([data-at=ov]) .hero{grid-template-columns:56px 1fr;padding:8px 14px}html[data-at]:not([data-at=ov]) .bubble{padding:6px 14px;border-radius:12px}html[data-at]:not([data-at=ov]) .bubble b{font-size:15px}
++@media (max-width:760px){h1 small{display:none}select.theme{max-width:112px}.wrap{padding:12px 12px 32px}.kpis{grid-template-columns:1fr 1fr}.kpi:nth-of-type(3){border-left:0}.kpi:nth-of-type(n+3){border-top:1px solid var(--line)}.hero{grid-template-columns:84px 1fr;padding:10px 12px}.map{min-width:0;max-width:420px;margin:0 auto}
++.tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -12px 12px;padding:8px 12px}.tabs::-webkit-scrollbar{display:none}.tabs button{flex:none}.ports{grid-template-columns:1fr 1fr}.dv{grid-template-columns:1fr auto}.dv .bars{grid-column:1/-1;grid-row:2}.legend .muted{margin-left:0}}
 +select.theme{width:auto;padding:4px 8px;border-radius:999px;font-size:13px;background:var(--panel)}
 +.panel{animation:rise .45s cubic-bezier(.2,.7,.3,1) backwards;transition:transform .18s,box-shadow .18s,border-color .18s}
 +.panel:nth-of-type(2){animation-delay:.05s}.panel:nth-of-type(3){animation-delay:.1s}.panel:nth-of-type(4){animation-delay:.15s}.panel:nth-of-type(n+5){animation-delay:.2s}
@@ -3644,7 +4258,8 @@ index 000000000..026416dda
 +<body>
 +<div class="wrap">
 +<header><h1>Speedport <small>NetBSD router</small></h1><span class="sp"></span>
-+<select class="theme" id="theme" aria-label="Θέμα"><option value="cat">Γάτα</option><option value="plain">Απλό</option><option value="pro">Επαγγελματικό</option></select>
++<select class="theme" id="theme" aria-label="Θέμα"><option value="cat">Γάτα</option><option value="plain">Απλό</option><option value="pro">Επαγγελματικό</option><option value="sea">Αιγαίο</option><option value="term">Τερματικό</option></select>
++<select class="theme" id="mode" aria-label="Φωτεινότητα"><option value="auto">Αυτόματο</option><option value="light">Φωτεινό</option><option value="dark">Σκούρο</option></select>
 +<span class="pill"><span class="dot" id="dot"></span><span id="state">σύνδεση…</span></span></header>
 +
 +<section class="panel hero" id="hero" data-mood="sleep">
@@ -3682,13 +4297,20 @@ index 000000000..026416dda
 +
 +<div id="main" class="hide">
 +<nav class="tabs" id="tabs" role="tablist" aria-label="Ενότητες"></nav>
++<section class="panel kpis"><h2>Σύνοψη</h2><div class="kpi"><span>Internet</span><b id="kn">—</b></div><div class="kpi"><span>Wi-Fi</span><b id="kw">—</b></div><div class="kpi"><span>Συσκευές</span><b id="kd">—</b></div><div class="kpi"><span>Ανοιχτό εδώ και</span><b id="ku">—</b></div></section>
 +<section class="panel"><h2>Ζωντανή κίνηση</h2>
-+<div class="scroll"><svg id="map" class="map" viewBox="0 0 720 200" role="img" aria-label="Χάρτης κίνησης δικτύου"></svg></div>
-+<div class="legend"><span><i class="k fdk"></i>Λήψη <b id="gd">—</b></span><span><i class="k fuk"></i>Αποστολή <b id="gu">—</b></span><span class="muted">κορυφή <b id="gmax">—</b> · τελευταία 3 λεπτά</span></div>
++<div class="scroll"><svg id="map" class="map" viewBox="0 30 720 140" role="img" aria-label="Χάρτης: Internet, άλλο router, Speedport, συσκευές"></svg></div>
++<div class="mapst"><span class="dot" id="mapdot"></span><span id="mapst">—</span></div>
++<div class="legend"><span><i class="k fdk"></i>Λήψη <b id="gd">—</b></span><span><i class="k fuk"></i>Αποστολή <b id="gu">—</b></span><span class="muted" id="gnote">κορυφή <b id="gmax">—</b> · τελευταία 3 λεπτά</span></div>
 +<svg id="graph" class="graph" viewBox="0 0 720 110" preserveAspectRatio="none" aria-hidden="true"></svg>
 +<h2 style="margin-top:16px">Κίνηση ανά συσκευή</h2><div id="dvb" class="devs"><div class="note">Μετράει…</div></div>
 +<div class="gauges"><div class="gauge"><span>CPU</span><div class="bar"><i id="gcpu"></i></div><b id="gcpuv">—</b></div><div class="gauge"><span>Μνήμη</span><div class="bar"><i id="gram"></i></div><b id="gramv">—</b></div><div class="gauge"><span>Συσκευές</span><b id="gdev" class="num">—</b></div></div>
 +</section>
++<section class="panel"><h2>Σταθερότητα σύνδεσης</h2><div class="big" id="wast">—</div>
++<svg id="wagr" class="graph" viewBox="0 0 720 110" preserveAspectRatio="none" role="img" aria-label="Χρόνος απόκρισης και απώλειες, τελευταίες 24 ώρες"></svg>
++<div class="legend"><span><i class="k fdk"></i>Χρόνος απόκρισης</span><span><i class="k" style="background:var(--bad)"></i>Απώλειες (πάνω άκρη)</span><span class="muted" id="wahov">Πέρασε πάνω από το γράφημα για λεπτομέρειες</span></div>
++<h2 style="margin-top:16px">Διακοπές</h2><div class="scroll"><table><tbody id="waout"></tbody></table></div>
++<p class="note">Κάθε 5 δευτερόλεπτα το router ρωτά το gateway, το 1.1.1.1 και το 9.9.9.9. Διακοπή είναι όταν δεν απαντά κανένα στο internet για τρεις συνεχόμενες φορές. Κρατά 24 ώρες και σβήνει με την επανεκκίνηση. Ώρα router: <b id="waclk">—</b></p></section>
 +<div class="grid">
 +<section class="panel"><h2>Internet (WAN)</h2><div class="big" id="wip">—</div>
 +<dl class="kv" style="margin-top:10px"><dt>Θύρα WAN</dt><dd id="wport">—</dd><dt>Gateway</dt><dd id="wgw">—</dd>
@@ -3735,16 +4357,19 @@ index 000000000..026416dda
 +<p class="note">Η συσκευή παίρνει πάντα την ίδια διεύθυνση· χρειάζεται για port forwarding. Ισχύει την επόμενη φορά που θα ζητήσει διεύθυνση (βγάλε και ξαναβάλε καλώδιο ή Wi-Fi).</p></section>
 +
 +<section class="panel"><h2>Wi-Fi</h2><div class="big" id="wfst">—</div>
++<p class="note hide" id="wfhunt">Μπορεί να είναι σβηστό, μακριά, με άλλο κωδικό ή μόνο στα 5 GHz. Το Speedport πιάνει μόνο 2,4 GHz, κανάλια 1–11.</p>
 +<form id="fwf" style="margin-top:10px">
-+<div class="row"><label for="wfmode">Λειτουργία</label><select id="wfmode"><option value="ap">Δίνει Wi-Fi (access point)</option><option value="client">Παίρνει internet από άλλο Wi-Fi</option></select></div>
++<div class="row"><label for="wfmode">Λειτουργία</label><select id="wfmode"><option value="ap">Δίνει Wi-Fi (access point)</option><option value="client">Παίρνει internet από άλλο Wi-Fi</option><option value="repeater">Repeater: παίρνει και δίνει Wi-Fi (δοκιμαστικό)</option></select></div>
 +<div id="wfap"><div class="row"><label for="wfssid">Όνομα δικτύου</label><input type="text" id="wfssid" maxlength="32" autocomplete="off" spellcheck="false"></div>
-+<div class="row"><label for="wfchan">Κανάλι</label><select id="wfchan"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option></select></div>
++<div class="row" id="wfchrow"><label for="wfchan">Κανάλι</label><select id="wfchan"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option></select></div>
 +<div class="row"><label for="wfpsk">Κωδικός WPA2</label><input type="password" id="wfpsk" maxlength="63" autocomplete="new-password" placeholder="8 έως 63 χαρακτήρες"></div></div>
 +<div id="wfcl" class="hide"><div class="row"><label for="wfup">Δίκτυο που θα συνδεθεί</label><input type="text" id="wfup" maxlength="32" autocomplete="off" spellcheck="false"></div>
 +<button type="button" class="alt" id="wfscan" style="width:100%;margin:2px 0 6px">Αναζήτηση δικτύων</button>
 +<div id="wfnets" class="nets hide"></div>
++<div id="wfsvb" class="hide"><div class="note" style="margin:6px 0 4px">Αποθηκευμένα δίκτυα: συνδέεται μόνο του σε όποιο βρει, με προτεραιότητα από πάνω προς τα κάτω.</div><div id="wfsv" class="nets"></div></div>
 +<div class="row"><label for="wfuppsk">Κωδικός του δικτύου</label><input type="password" id="wfuppsk" maxlength="63" autocomplete="new-password"></div>
-+<p class="note">Το router μπαίνει ως συσκευή στο άλλο δίκτυο (WPA2) και δίνει internet από τις θύρες LAN. Όσο είναι έτσι δεν εκπέμπει δικό του Wi-Fi και η θύρα WAN δεν χρησιμοποιείται.</p></div>
++<div class="row"><label for="wfupr">Ταχύτητα λήψης</label><select id="wfupr"><option value="0">Αυτόματα</option><option value="48">Έως 48 Mb/s</option><option value="36">Έως 36 Mb/s</option><option value="24">Έως 24 Mb/s</option><option value="12">Έως 12 Mb/s</option><option value="11">Έως 11 Mb/s (μόνο για δοκιμές)</option></select></div>
++<p class="note">Το router μπαίνει ως συσκευή στο άλλο δίκτυο (WPA2) και δίνει internet από τις θύρες LAN. Όσο είναι έτσι η θύρα WAN δεν χρησιμοποιείται. Χωρίς repeater δεν εκπέμπει δικό του Wi-Fi.</p><p class="note hide" id="wfrep">Repeater: το δικό σου Wi-Fi είναι στο κανάλι του άλλου δικτύου, με περίπου τη μισή ταχύτητα, και εκπέμπει μόνο όσο το router είναι συνδεδεμένο σε εκείνο.</p></div>
 +<button type="submit">Αποθήκευση και άνοιγμα</button> <button type="button" id="wfoff">Κλείσιμο Wi-Fi</button><div class="msg" id="wfmsg"></div></form></section>
 +
 +<section class="panel"><h2>Home Assistant (MQTT)</h2><div class="big" id="mqst">—</div>
@@ -3771,6 +4396,11 @@ index 000000000..026416dda
 +<button type="submit">Αλλαγή</button><div class="msg" id="ppmsg"></div></form>
 +<p class="note">Διάλεξε δύο ή περισσότερες θύρες: στη μία βάζεις το άλλο router, στις άλλες τις συσκευές που θα παίρνουν internet από εκείνο. Οι θύρες αυτές μιλάνε μόνο μεταξύ τους· δεν βλέπουν το Speedport ούτε το panel.</p></section>
 +</div>
++<section class="panel" id="chsec"><h2>Κανάλια γύρω σου</h2>
++<button type="button" class="alt" id="chgo">Σάρωση καναλιών</button><div class="msg" id="chmsg"></div>
++<div id="chbox" class="hide"><svg id="chg" class="chg" role="img" aria-label="Δίκτυα Wi-Fi ανά κανάλι και σήμα"></svg>
++<div class="chq" id="chq"></div><div class="scroll"><table><thead><tr><th>Δίκτυο</th><th>Κανάλι</th><th style="text-align:right">Σήμα</th></tr></thead><tbody id="chtb"></tbody></table></div>
++<p class="note" id="chnote"></p></div></section>
 +
 +<section class="panel"><h2>Απομόνωση από το δίκτυο του σπιτιού</h2><div class="big" id="isst">—</div>
 +<p class="note" style="margin:8px 0 12px">Με την απομόνωση, οι συσκευές πίσω από αυτό το router βγαίνουν στο internet αλλά δεν βλέπουν τις συσκευές του δικτύου από το οποίο παίρνει internet (το κεντρικό router του σπιτιού και ό,τι είναι πάνω του).</p>
@@ -3860,7 +4490,7 @@ index 000000000..026416dda
 +</div>
 +<p class="note" style="text-align:center" id="flst">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα. Κράτα ένα «Αντίγραφο ρυθμίσεων».</p>
 +</div>
-+<footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
++<footer><span class="paw">ᓚᘏᗢ &nbsp;</span> Speedport · NetBSD <span class="paw">&nbsp; ᓚᘏᗢ</span></footer>
 +</div>
 +<script>
 +var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,dirtyM=false,dirtyP=false,dirtyL=false,dirtyR=false,timer=null,devSig='';
@@ -3868,55 +4498,76 @@ index 000000000..026416dda
 + if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 +function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 +function show(id,on){$(id).classList.toggle('hide',!on)}
-+var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Αναβάθμιση','Επανεκκίνηση']]];
++var TABS=[['ov','Επισκόπηση',['Σύνοψη','Ζωντανή κίνηση','Σταθερότητα σύνδεσης','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi','Κανάλια γύρω σου']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Αναβάθμιση','Επανεκκίνηση']]];
 +function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
 + [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
 + [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
 + [].forEach.call($('tabs').children,function(b){b.setAttribute('aria-selected',b.getAttribute('data-t')===id?'true':'false')});
-+ try{sessionStorage.sptab=id}catch(e){}}
++ var tb=$('tabs'),sb=tb.querySelector('[aria-selected=true]');if(sb)tb.scrollLeft=sb.offsetLeft-(tb.clientWidth-sb.offsetWidth)/2;
++ document.documentElement.dataset.at=id;try{sessionStorage.sptab=id}catch(e){}}
 +(function(){var by={};TABS.forEach(function(t){t[2].forEach(function(h){by[h]=t[0]});var b=document.createElement('button');b.type='button';b.setAttribute('role','tab');b.setAttribute('data-t',t[0]);b.textContent=t[1];b.addEventListener('click',function(){tab(t[0]);window.scrollTo(0,0)});$('tabs').appendChild(b)});
 + [].forEach.call($('main').querySelectorAll('section.panel'),function(p){var h=p.querySelector('h2');p.setAttribute('data-tab',by[h?h.textContent:'']||'sys')});
 + var t0='ov';try{t0=sessionStorage.sptab||'ov'}catch(e){}tab(t0)})();
 +function key(){return sessionStorage.getItem('spkey')||''}
 +function dur(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'η ':'')+(h?h+'ω ':'')+m+'λ'+(d?'':' '+(s%60)+'δ')}
 +function bytes(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(0)+' KB':n+' B'}
-+var hist=[],mapSig='',NS='http://www.w3.org/2000/svg';
++var waD=null,hist=[],mapSig='',NS='http://www.w3.org/2000/svg';
 +function svg(t,a,x){var e=document.createElementNS(NS,t);for(var k in a)e.setAttribute(k,a[k]);if(x!==undefined)e.textContent=x;return e}
 +function flowset(e,bps){var lv=Math.log(1+bps*8/1000)/Math.LN10,on=bps*8>=800;e.classList.toggle('on',on);
 + e.style.strokeWidth=(2+lv*1.1).toFixed(1);e.style.animationDuration=Math.max(.22,2.6-.5*lv).toFixed(2)+'s'}
++var ICO={net:'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c-6 6-6 12 0 18M12 3c6 6 6 12 0 18',up:'M3 14h18v6H3zM7 17h.1M11 17h.1M7 14V6M17 14V6',lan:'M5 5h14v10H5zM2 19h20',wifi:'M3 10c5-5 13-5 18 0M6.5 13.5c3-3 8-3 11 0M10 17c1-1 3-1 4 0M12 20h.1'};
++function health(s){var w=s.wan||{},o=((waD||{}).o||[]).filter(function(x){return x[3]})[0];
++ if(w.state!=='up')return ['b',s.wifi_client?'Το Speedport ψάχνει ή συνδέεται στο άλλο Wi-Fi':'Δεν υπάρχει σύνδεση στη θύρα WAN'];
++ if(waD&&waD.down)return o&&o[2]==='net'?['a','Το άλλο router απαντά, αλλά το internet όχι']:['b','Το άλλο router δεν απαντά'];
++ return waD&&waD.now&&(waD.b||[]).length?['','Η διαδρομή ως το internet δουλεύει']:['?','Μετράει τη σύνδεση…']}
 +function live(s,ifs,pv,dt){var L=[],R=[],cl=!!s.wifi_client,two=cl&&(s.lan1_ports||0)>0,m=$('map');
-+ if(ifs.wan0&&(!cl||two))L.push(['wan0','Internet','καλώδιο WAN']);
-+ if(cl&&ifs.bnw0)L.push(['bnw0',two?'Internet 2':'Internet','από άλλο Wi-Fi']);
-+ if(ifs.bcmeth0)R.push(['bcmeth0','LAN','ενσύρματες θύρες']);
-+ if((s.lan1_ports||0)>0&&ifs.lan1)R.push(['lan1','LAN 2','βγαίνει από το Wi-Fi']);
-+ if(!cl&&s.wifi_up&&ifs.bnw0)R.push(['bnw0','Wi-Fi','ασύρματες συσκευές']);
-+ var sig=L.concat(R).map(function(n){return n[0]+n[1]}).join(',');
-+ if(sig!==mapSig){mapSig=sig;m.textContent='';
-+  [[L,8,true],[R,512,false]].forEach(function(side){side[0].forEach(function(n,i){var y=(i+1)*200/(side[0].length+1),ry=100+(y-100)*.3,x=side[1],left=side[2];
-+   var a=left?[x+200,y,300,ry]:[420,ry,x,y];
-+   m.appendChild(svg('path',{'class':'wire',d:'M'+a[0]+' '+a[1]+' L'+a[2]+' '+a[3]}));
-+   m.appendChild(svg('path',{'class':'flow fd',id:'fd'+(left?'L':'R')+i,d:'M'+a[0]+' '+(a[1]-5)+' L'+a[2]+' '+(a[3]-5)}));
-+   m.appendChild(svg('path',{'class':'flow fu rev',id:'fu'+(left?'L':'R')+i,d:'M'+a[0]+' '+(a[1]+5)+' L'+a[2]+' '+(a[3]+5)}));
-+   m.appendChild(svg('rect',{x:x,y:y-27,width:200,height:54,rx:10}));
-+   m.appendChild(svg('text',{x:x+12,y:y-8},n[1]));m.appendChild(svg('text',{'class':'s',x:x+12,y:y+7},n[2]));
-+   m.appendChild(svg('text',{'class':'r',x:x+12,y:y+21,id:'fr'+(left?'L':'R')+i},''))})});
-+  m.appendChild(svg('rect',{'class':'core',x:300,y:62,width:120,height:76,rx:12}));
-+  var t=svg('text',{x:360,y:96,'text-anchor':'middle'},'Speedport');m.appendChild(t);
-+  m.appendChild(svg('text',{'class':'s',x:360,y:113,'text-anchor':'middle'},'NetBSD router'))}
++ if(ifs.wan0&&(!cl||two))L.push(['wan0','Άλλο router','με καλώδιο','up']);
++ if(cl&&ifs.bnw0)L.push(['bnw0',s.wifi_now||s.wifi_upssid||'Άλλο Wi-Fi','με Wi-Fi','wifi']);
++ if(ifs.bcmeth0)R.push(['bcmeth0','LAN','ενσύρματες θύρες','lan']);
++ if((s.lan1_ports||0)>0&&ifs.lan1)R.push(['lan1','LAN 2','βγαίνει από το Wi-Fi','lan']);
++ if(s.wifi_up&&ifs[cl?'bnw1':'bnw0'])R.push([cl?'bnw1':'bnw0','Wi-Fi','ασύρματες συσκευές','wifi']);
++ var nar=window.innerWidth<=760,sig=nar+L.concat(R).map(function(n){return n[0]+n[1]}).join(',');
++ if(sig!==mapSig){mapSig=sig;m.textContent='';var rows=Math.max(L.length,R.length,1),H=rows*68+16,cx=nar?180:404,cy=nar?226:100;
++  m.setAttribute('viewBox',nar?'0 0 360 376':'0 '+(100-H/2)+' 720 '+H);
++  var seg=function(k,a,cut){var ln=function(q){return 'M'+(a[0]+(nar?q*5:0))+' '+(a[1]+(nar?0:q*5))+' L'+(a[2]+(nar?q*5:0))+' '+(a[3]+(nar?0:q*5))};
++   m.appendChild(svg('path',{'class':'wire',id:'w'+k,d:ln(0)}));m.appendChild(svg('path',{'class':'flow fd',id:'fd'+k,d:ln(-1)}));m.appendChild(svg('path',{'class':'flow fu rev',id:'fu'+k,d:ln(1)}));
++   if(cut){var g=svg('g',{'class':'cut',id:'x'+k,transform:'translate('+(a[0]+a[2])/2+' '+(a[1]+a[3])/2+')'});g.appendChild(svg('circle',{r:10}));g.appendChild(svg('path',{d:'M-4 -4 L4 4 M4 -4 L-4 4'}));m.appendChild(g)}};
++  var box=function(x,y,w,h,n,k){m.appendChild(svg('rect',{x:x,y:y,width:w,height:h,rx:10}));m.appendChild(svg('path',{'class':'ico',d:ICO[n[3]],transform:'translate('+(x+w-26)+' '+(y+6)+') scale(.8)'}));
++   var mxl=Math.floor((w-42)/8),t=n[1].length>mxl?n[1].slice(0,mxl-1)+'…':n[1],e=svg('text',{x:x+10,y:y+17},t);e.appendChild(svg('title',{},n[1]));m.appendChild(e);m.appendChild(svg('text',{'class':'s',x:x+10,y:y+30,id:'fn'+k},n[2]));
++   m.appendChild(svg('text',{'class':'r',x:x+10,y:y+43,id:'fr'+k},''));m.appendChild(svg('text',{'class':'r',x:x+10,y:y+55,id:'fs'+k},''))};
++  L.forEach(function(n,i){var N=L.length,W=nar?Math.min(170,360/N-8):166,x=nar?360*(i+.5)/N-W/2:136,y=nar?126:100+(i-(N-1)/2)*68,mx=x+W/2,q=nar?180+(mx-180)*.3:100+(y-100)*.3;
++   seg('I'+i,nar?[q,54,mx,96]:[92,q,x,y],true);seg('L'+i,nar?[mx,156,q,196]:[x+W,y,349,q],true);box(x,y-30,W,60,n,'L'+i)});
++  R.forEach(function(n,i){var N=R.length,W=nar?Math.min(170,360/N-8):206,x=nar?360*(i+.5)/N-W/2:510,y=nar?342:100+(i-(N-1)/2)*68,mx=x+W/2,q=nar?180+(mx-180)*.3:100+(y-100)*.3;
++   seg('R'+i,nar?[q,256,mx,312]:[459,q,x,y],false);box(x,y-30,W,60,n,'R'+i)});
++  var iy=nar?4:75,ix=nar?125:4,iw=nar?110:88;m.appendChild(svg('rect',{x:ix,y:iy,width:iw,height:50,rx:nar?25:16}));m.appendChild(svg('path',{'class':'ico',d:ICO.net,transform:'translate('+(ix+iw/2-9)+' '+(iy+4)+') scale(.75)'}));
++  m.appendChild(svg('text',{x:ix+iw/2,y:iy+33,'text-anchor':'middle'},'Internet'));m.appendChild(svg('text',{'class':'s',x:ix+iw/2,y:iy+45,'text-anchor':'middle',id:'mapms'},''));
++  m.appendChild(svg('path',{'class':'ears',d:'M'+(cx-44)+' '+(cy-27)+' l5 -17 l18 17z M'+(cx+44)+' '+(cy-27)+' l-5 -17 l-18 17z'}));
++  m.appendChild(svg('rect',{'class':'core',x:cx-55,y:cy-30,width:110,height:60,rx:14}));
++  m.appendChild(svg('text',{x:cx,y:cy+1,'text-anchor':'middle'},'Speedport'));m.appendChild(svg('text',{'class':'s',x:cx,y:cy+16,'text-anchor':'middle'},'NetBSD'))}
++ var hl=health(s),pi=0;L.forEach(function(n,i){if(n[0]===s.uplink)pi=i});m.classList.remove('dim');
++ L.forEach(function(n,i){['I','L'].forEach(function(c){var bad=i===pi&&hl[0]===(c==='I'?'a':'b');$('w'+c+i).classList.toggle('bad',bad);$('x'+c+i).classList.toggle('on',bad);$('w'+c+i).classList.toggle('idk',i===pi&&c==='I'&&hl[0]==='b')})});
++ $('mapdot').className='dot'+(hl[0]===''?' good':hl[0]==='?'?'':' bad');set('mapst',hl[1]);
++ var lb=((waD||{}).b||[]).slice(-1)[0];$('mapms').textContent=hl[0]===''&&lb&&lb[1]>=0?wams(lb[1]):'';
 + var first=null;
 + [[L,'L'],[R,'R']].forEach(function(side){side[0].forEach(function(n,i){var a=ifs[n[0]],q=pv&&pv[n[0]],rx=0,tx=0;
 +  if(a&&q&&dt>0){rx=Math.max(0,a.rx-q.rx)/dt;tx=Math.max(0,a.tx-q.tx)/dt}
 +  var d=side[1]==='L'?rx:tx,u=side[1]==='L'?tx:rx;if(side[1]==='L'&&!first)first=[d,u];
-+  flowset($('fd'+side[1]+i),d);flowset($('fu'+side[1]+i),u);$('fr'+side[1]+i).textContent='↓ '+rate(d)+'  ↑ '+rate(u)})});
++  flowset($('fd'+side[1]+i),d);flowset($('fu'+side[1]+i),u);if(side[1]==='L'){flowset($('fdI'+i),d);flowset($('fuI'+i),u)}$('fr'+side[1]+i).textContent='↓ '+rate(d);$('fs'+side[1]+i).textContent='↑ '+rate(u)})});
 + if(first&&pv){hist.push(first);if(hist.length>90)hist.shift()}
 + var g=$('graph'),mx=1250;hist.forEach(function(h){mx=Math.max(mx,h[0],h[1])});mx*=1.15;g.textContent='';
 + if(hist.length>1){var pd='',pu='',x0=720-(hist.length-1)*8;hist.forEach(function(h,i){var x=x0+i*8;pd+=(i?' L':'M')+x+' '+(108-h[0]/mx*100).toFixed(1);pu+=(i?' L':'M')+x+' '+(108-h[1]/mx*100).toFixed(1)});
 +  g.appendChild(svg('path',{'class':'ga',d:pd+' L720 110 L'+x0+' 110 Z'}));g.appendChild(svg('path',{'class':'gl fd',d:pd}));g.appendChild(svg('path',{'class':'gl fu',d:pu}))}
-+ var last=hist[hist.length-1];set('gd',last?rate(last[0]):'');set('gu',last?rate(last[1]):'');set('gmax',hist.length?rate(mx/1.15):'');
++ var last=hist[hist.length-1];set('gd',last?rate(last[0]):'');set('gu',last?rate(last[1]):'');if(!gsel)set('gmax',hist.length?rate(mx/1.15):'');
 + var sy=s.system||{},c=sy.cpu_busy,mm=sy.mem;
 + if(c!==undefined){$('gcpu').style.width=Math.min(100,c)+'%';$('gcpu').classList.toggle('hot',c>85);$('gcpuv').textContent=c.toFixed(0)+' %'}
 + if(mm&&mm.total){var u=100*(1-mm.free/mm.total);$('gram').style.width=u.toFixed(0)+'%';$('gram').classList.toggle('hot',u>90);$('gramv').textContent=u.toFixed(0)+' %'}
-+ $('gdev').textContent=(s.leases||[]).length;devs(s,dt);devices(s);lastS=s}
++ $('gdev').textContent=(s.leases||[]).length;devs(s,dt);devices(s);lastS=s;if(!waD){waD={};wapoll()}}
++var gsel=false;(function(){var g=$('graph'),n=$('gnote'),o=n.innerHTML;
++ function off(){if(gsel){gsel=false;n.innerHTML=o}}
++ g.addEventListener('pointerleave',off);
++ g.addEventListener('pointermove',function(e){var b=g.getBoundingClientRect(),i=Math.round(((e.clientX-b.left)/b.width*720-(720-(hist.length-1)*8))/8),h=hist[i];if(!h||hist.length<2)return off();
++  gsel=true;n.textContent='πριν '+(hist.length-1-i)*2+' δ: ↓ '+rate(h[0])+'  ↑ '+rate(h[1]);
++  var x=720-(hist.length-1-i)*8,c=g.querySelector('.gx');if(!c){c=svg('path',{'class':'gx'});g.appendChild(c)}c.setAttribute('d','M'+x+' 0 V110')})})();
 +var acctPrev={},devRow={},acctRate={};
 +function devs(s,dt){var box=$('dvb'),names={},rows=[],mx=1250;if(!s.acct){box.textContent='';box.appendChild(el('div','note','Δεν υπάρχει μέτρηση σε αυτή την έκδοση.'));return}
 + (s.leases||[]).forEach(function(l){if(l.host)names[l.ip]=l.host});
@@ -3941,8 +4592,8 @@ index 000000000..026416dda
 + x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
 + x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 +function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='vpnkey'?'Κάποιο κλειδί δεν είναι σωστό: τα κλειδιά WireGuard έχουν 44 χαρακτήρες και τελειώνουν σε =.':r.error==='vpnaddr'?'Η διεύθυνση στο VPN θέλει μορφή όπως 10.5.0.2/32.':r.error==='vpnhost'?'Γράψε τον διακομιστή (όνομα ή IP) και τη θύρα του.':r.error==='vpnresolve'?'Το όνομα του διακομιστή δεν βρέθηκε· έλεγξε το ή ότι υπάρχει internet.':r.error==='limit'?'Γράψε τη διεύθυνση της συσκευής και όριο από 0.064 έως 1000 Mbit/s.':r.error==='lanip'?'Η διεύθυνση πρέπει να είναι συσκευής του τοπικού δικτύου (ίδιο δίκτυο με το router, όχι το ίδιο το router).':r.error==='ipused'?'Αυτή η διεύθυνση είναι ήδη κρατημένη για άλλη συσκευή.':r.error==='full'?'Ο πίνακας γέμισε (έως 32)· αφαίρεσε κάτι πρώτα.':r.error==='dnsup'?'Γράψε έως 3 διευθύνσεις IP χωρισμένες με κόμμα.':r.error==='hostname'?'Το όνομα θέλει 1 έως 32 μικρά λατινικά γράμματα, αριθμούς ή παύλα.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
-+function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
++function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='lastnet'?'Είναι το μόνο δίκτυο που έχει για να πάρει internet. Πρόσθεσε πρώτα άλλο ή κλείσε το Wi-Fi.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='vpnkey'?'Κάποιο κλειδί δεν είναι σωστό: τα κλειδιά WireGuard έχουν 44 χαρακτήρες και τελειώνουν σε =.':r.error==='vpnaddr'?'Η διεύθυνση στο VPN θέλει μορφή όπως 10.5.0.2/32.':r.error==='vpnhost'?'Γράψε τον διακομιστή (όνομα ή IP) και τη θύρα του.':r.error==='vpnresolve'?'Το όνομα του διακομιστή δεν βρέθηκε· έλεγξε το ή ότι υπάρχει internet.':r.error==='limit'?'Γράψε τη διεύθυνση της συσκευής και όριο από 0.064 έως 1000 Mbit/s.':r.error==='lanip'?'Η διεύθυνση πρέπει να είναι συσκευής του τοπικού δικτύου (ίδιο δίκτυο με το router, όχι το ίδιο το router).':r.error==='ipused'?'Αυτή η διεύθυνση είναι ήδη κρατημένη για άλλη συσκευή.':r.error==='full'?'Ο πίνακας γέμισε (έως 32)· αφαίρεσε κάτι πρώτα.':r.error==='dnsup'?'Γράψε έως 3 διευθύνσεις IP χωρισμένες με κόμμα.':r.error==='hostname'?'Το όνομα θέλει 1 έως 32 μικρά λατινικά γράμματα, αριθμούς ή παύλα.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
++function fail(){if($('map').firstChild){$('map').classList.add('dim');$('mapdot').className='dot bad';set('mapst','Το Speedport δεν απαντά')}$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 +function poll(){req('GET','/api/status',null,function(st,s){
 + if(st===0)return fail();
 + $('dot').className='dot good';
@@ -4031,6 +4682,8 @@ index 000000000..026416dda
 +  tr.appendChild(el('td','',p[1]));tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.rx-q.rx)/dt):'…'));
 +  tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.tx-q.tx)/dt):'…'));tr.appendChild(el('td','r',bytes(a.rx)+' / '+bytes(a.tx)));tb.appendChild(tr)});
 + live(s,ifs,prev,dt);
++ set('kn',wup?'Συνδεδεμένο':'Χωρίς σύνδεση');$('kn').className=wup?'':'bad';set('kd',(s.leases||[]).length);set('ku',sy.uptime!==undefined?dur(sy.uptime).replace(/ \d+δ$/,''):'');
++ set('kw',c.WIFI_ON!=='yes'?'Κλειστό':c.WIFI_MODE==='client'?'Παίρνει internet':c.WIFI_MODE==='repeater'?'Repeater':s.wifi_up?(c.WIFI_SSID||'Εκπέμπει'):'Δεν εκπέμπει');
 + prev=ifs;prevT=now;
 + var dv=$('devs'),ls=(s.leases||[]).slice(),bi=s.blocked_ips||[],has={};ls.forEach(function(l){has[l.ip]=1});
 + bi.forEach(function(ip){if(!has[ip])ls.push({ip:ip,host:'(κομμένη συσκευή)',mac:'—',left:-1})});
@@ -4044,15 +4697,18 @@ index 000000000..026416dda
 + if(!dirtyD){var r=(c.DHCP_RANGE||'').split('-');$('don').checked=c.DHCP_ON==='yes';$('dfirst').value=r[0]||'';$('dlast').value=r[1]||'';$('dlease').value=c.DHCP_LEASE||'86400'}
 + if(!dirtyW)$('wsel').value=String(s.wan_port);
 + var w2=s.wan2||{},l1=s.lan1_ports||0;
-+ set('l1st',!l1?'Κλειστό: όλες οι θύρες από το ίδιο internet':c.WIFI_MODE!=='client'||c.WIFI_ON!=='yes'?'Περιμένει: βάλε το Wi-Fi να παίρνει internet από άλλο δίκτυο':w2.state==='up'?'Ενεργό: το Wi-Fi δίνει '+(w2.ip||''):'Το Wi-Fi δεν έχει συνδεθεί ακόμα');
++ set('l1st',!l1?'Κλειστό: όλες οι θύρες από το ίδιο internet':(c.WIFI_MODE||'ap')==='ap'||c.WIFI_ON!=='yes'?'Περιμένει: βάλε το Wi-Fi να παίρνει internet από άλλο δίκτυο':w2.state==='up'?'Ενεργό: το Wi-Fi δίνει '+(w2.ip||''):'Το Wi-Fi δεν έχει συνδεθεί ακόμα');
 + if(!dirtyL)[].forEach.call($('l1b').querySelectorAll('input'),function(x){x.checked=!!(l1&+x.value);x.disabled=(1<<s.wan_port)===+x.value||!!((s.pass_ports||0)&+x.value)});
 + var mt=s.mirror_to===undefined?-1:s.mirror_to,mp=s.mirror_ports||0,pn=[];for(var k=0;k<4;k++)if(mp>>k&1)pn.push(k+1);
 + set('mrst',mt<0||!mp?'Κλειστό':'Θύρ'+(pn.length>1?'ες ':'α ')+pn.join(', ')+' → '+(mt===8?'router':'θύρα '+(mt+1)));
 + if(!dirtyR){[].forEach.call($('mrb').querySelectorAll('input'),function(x){x.checked=!!(mp&+x.value)});$('mrto').value=String(mt)}
 + if(!dirtyP)[].forEach.call($('ppb').querySelectorAll('input'),function(x){x.checked=!!((s.pass_ports||0)&+x.value);x.disabled=(1<<s.wan_port)===+x.value});
-+ var cl=c.WIFI_MODE==='client',wl=ifs.bnw0||{};
-+ set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?'Συνδεδεμένο στο '+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+'…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
-+ if(!dirtyF){$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
++ var rp=c.WIFI_MODE==='repeater',cl=rp||c.WIFI_MODE==='client',wl=ifs.bnw0||{};
++ var hnt=hunting(s,c.WIFI_ON==='yes'&&cl&&!wl.link);
++ show('wfhunt',!!hunt0&&Date.now()-hunt0>=40000);
++ set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?(rp?'Repeater του ':'Συνδεδεμένο στο ')+(s.wifi_now||s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':hnt):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
++ wfsaved(s.wifi_nets||[],wl.link?s.wifi_now:'');
++ if(!dirtyF){$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=rp?'repeater':cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfupr').value=c.WIFI_UPRATE||'0';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
 + var ms=s.mqtt_state||'';set('mqst',c.MQTT_ON!=='yes'?'Κλειστό':ms.indexOf('connected')===0?'Συνδεδεμένο':ms.indexOf('refused')===0?'Ο broker δεν δέχτηκε χρήστη ή κωδικό':ms.indexOf('no answer')===0||ms.indexOf('cannot find')===0?'Ο broker δεν απαντά':ms.indexOf('lost')===0?'Χάθηκε η σύνδεση':'Συνδέεται…');
 + $('mqst').title=ms;
 + if(!dirtyM){$('mqhost').value=c.MQTT_HOST||'';$('mqport').value=c.MQTT_PORT||'1883';$('mquser').value=c.MQTT_USER||'';$('mqpass').placeholder=s.mqtt_pass?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'κενό αν ο broker δεν θέλει'}
@@ -4061,18 +4717,34 @@ index 000000000..026416dda
 + var ch=$('chips');ch.textContent='';blocked.forEach(function(n){var e=el('span','chip',n),x=el('button','x','×');x.type='button';x.title='Ξεμπλόκαρε';
 +  x.onclick=function(){saveBlock(blocked.filter(function(b){return b!==n}),'Ξεμπλοκαρίστηκε.')};e.appendChild(x);ch.appendChild(e)});
 + if(!wup)mood('sleep','Ζζζ…','Δεν υπάρχει internet στη θύρα WAN.');
-+ else if(blocked.length)mood('hunt','Κυνηγάω!',blocked.length+' ονόματα μπλοκαρισμένα, '+ls.length+' συσκευές στο δίκτυο.');
-+ else mood('happy','Γουρ γουρ ♥','Internet εντάξει, '+ls.length+' συσκευές στο δίκτυο.')}
++ else if(blocked.length)mood('hunt','Κυνηγάω!',(blocked.length===1?'1 όνομα μπλοκαρισμένο, ':blocked.length+' ονόματα μπλοκαρισμένα, ')+ndev(ls.length)+' στο δίκτυο.');
++ else mood('happy','Γουρ γουρ ♥','Internet εντάξει, '+ndev(ls.length)+' στο δίκτυο.')}
++function ndev(n){return n===1?'1 συσκευή':n+' συσκευές'}
++/* searching for long: say why a network may not be found; the radio has no 5 GHz */
++var hunt0=0;
++function hunting(s,on){var many=(s.wifi_nets||[]).length>1,n=s.wifi_upssid||'δίκτυο';if(!on){hunt0=0;return ''}
++ if(!hunt0)hunt0=Date.now();
++ if(Date.now()-hunt0<40000)return 'Ψάχνει '+(many?'τα '+s.wifi_nets.length+' αποθηκευμένα δίκτυα':'το '+n)+' στα 2,4 GHz, κανάλια 1–11…';
++ return (many?'Δεν βρίσκει κανένα από τα '+s.wifi_nets.length+' αποθηκευμένα δίκτυα':'Δεν συνδέεται στο '+n)}
 +function saveBlock(list,okt){req('POST','/api/block',form({list:list.join('\n')}),function(st,r){
 + if(st===200){msg('bmsg',true,okt);$('bname').value='';poll()}else msg('bmsg',false,why(st,r))})}
 +$('fb').addEventListener('submit',function(e){e.preventDefault();var n=$('bname').value.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
 + if(!n)return;if(blocked.indexOf(n)>=0){msg('bmsg',true,'Ήταν ήδη στη λίστα.');return}saveBlock(blocked.concat([n]),'Μπλοκαρίστηκε.')});
 +['input','change','click'].forEach(function(e){$('fwf').addEventListener(e,function(){dirtyF=true})});
-+function wfmode(){var c=$('wfmode').value==='client';show('wfap',!c);show('wfcl',c)}
++$('fwf').addEventListener('input',function(){$('wfmsg').textContent=''});
++function wfmode(){var v=$('wfmode').value,r=v==='repeater';show('wfap',v!=='client');show('wfcl',v!=='ap');show('wfchrow',!r);show('wfrep',r)}
 +$('wfmode').addEventListener('change',wfmode);
++var wfsvk='';
++function wfsaved(l,now){var k=JSON.stringify([l,now]);if(k===wfsvk)return;wfsvk=k;show('wfsvb',l.length>0);var box=$('wfsv');box.textContent='';
++ l.forEach(function(n){var d=el('div','inline'),b=el('button','alt',n+(n===now?' · συνδεδεμένο':'')),x=el('button','x','Αφαίρεση');b.type=x.type='button';b.style.flex='1';x.setAttribute('aria-label','Αφαίρεση του '+n);
++  b.addEventListener('click',function(){$('wfup').value=n;$('wfuppsk').value='';dirtyF=true;msg('wfmsg',true,'Διάλεξες το '+n+'. Πάτα «Αποθήκευση και άνοιγμα» για να γίνει πρώτο.')});
++  x.addEventListener('click',function(){if(!confirm('Να ξεχάσει το router το δίκτυο '+n+' και τον κωδικό του;'))return;
++   req('POST','/api/wifinet',form({forget:n}),function(st,r){if(st===200){msg('wfmsg',true,'Αφαιρέθηκε.');dirtyF=false;setTimeout(poll,1500)}else msg('wfmsg',false,why(st,r))})});
++  d.appendChild(b);d.appendChild(x);box.appendChild(d)})}
 +function wfsave(on){
++ if(on&&$('wfmode').value==='repeater'&&!confirm('Το router θα πάρει internet από το άλλο Wi-Fi και θα εκπέμπει το δικό σου μόνο όσο είναι συνδεδεμένο. Κράτα και ένα καλώδιο για την πρώτη φορά. Συνέχεια;'))return;
 + if(on&&$('wfmode').value==='client'&&!confirm('Το router θα πάρει internet από το Wi-Fi και θα σταματήσει να εκπέμπει δικό του. Θα το βρίσκεις μόνο με καλώδιο. Συνέχεια;'))return;
-+ req('POST','/api/wifi',form({on:on?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value,mode:$('wfmode').value,upssid:$('wfup').value,uppsk:$('wfuppsk').value}),function(st,r){
++ req('POST','/api/wifi',form({on:on?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value,mode:$('wfmode').value,upssid:$('wfup').value,uppsk:$('wfuppsk').value,uprate:$('wfupr').value}),function(st,r){
 +  if(st===200){dirtyF=false;$('wfpsk').value='';$('wfuppsk').value='';msg('wfmsg',true,on?'Αποθηκεύτηκε. Το Wi-Fi ξεκινά σε λίγα δευτερόλεπτα.':'Το Wi-Fi έκλεισε.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})}
 +$('fwf').addEventListener('submit',function(e){e.preventDefault();wfsave(true)});
 +function nets(out){var seen={},list=[],re=/^(.*?)\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(\d+)\s+\S+\s+(-?\d+):-?\d+\s+\d+\s+(\S+)\s*(.*)$/i;
@@ -4085,7 +4757,9 @@ index 000000000..026416dda
 + if(r.running||r.tool!=='scan'){if(tries>0)setTimeout(function(){wfscan(tries-1)},1000);else{$('wfscan').disabled=false;msg('wfmsg',false,'Η αναζήτηση δεν τελείωσε.')}return}
 + $('wfscan').disabled=false;box.textContent='';show('wfnets',true);
 + if(/AP-MODE/.test(r.out)){box.appendChild(el('div','note','Όσο το router εκπέμπει δικό του Wi-Fi δεν μπορεί να ψάξει. Πάτα «Κλείσιμο Wi-Fi» και ξαναδοκίμασε.'));return}
-+ var l=nets(r.out||'');if(!l.length){box.appendChild(el('div','note','Δεν βρέθηκε κανένα δίκτυο. Δοκίμασε ξανά σε λίγα δευτερόλεπτα.'));return}
++ var l=nets(r.out||''),wn=$('wfup').value.trim();
++ if(l.length&&wn&&!l.some(function(o){return o.n===wn}))box.appendChild(el('div','note','Το '+wn+' δεν φαίνεται στα 2,4 GHz. Αν το βλέπει το κινητό σου, μάλλον εκπέμπει μόνο στα 5 GHz.'));
++ if(!l.length){box.appendChild(el('div','note','Δεν βρέθηκε κανένα δίκτυο. Δοκίμασε ξανά σε λίγα δευτερόλεπτα.'));return}
 + l.forEach(function(o){var b=el('button');b.type='button';b.appendChild(el('span','',o.n));
 +  var sg=el('span','sig'),lv=o.s>=40?4:o.s>=28?3:o.s>=16?2:1;sg.title='σήμα '+o.s;for(var i=1;i<=4;i++){var x=el('i',i<=lv?'on':'');x.style.height=(i*3)+'px';sg.appendChild(x)}
 +  b.appendChild(sg);b.appendChild(el('small','','κανάλι '+o.ch));b.appendChild(el('small','',o.sec));
@@ -4186,9 +4860,8 @@ index 000000000..026416dda
 +$('lo').onclick=function(){sessionStorage.removeItem('spkey');prev=null;poll()};
 +$('rb').onclick=function(){if(!confirm(upnext==='netbsd'?'Επανεκκίνηση; Θα ξεκινήσει πάλι το NetBSD.':upnext==='stock'?'Επανεκκίνηση; Θα ξεκινήσει το εργοστασιακό λογισμικό.':'Επανεκκίνηση του router;'))return;
 + req('POST','/api/reboot','',function(st,r){if(st===200){msg('rmsg',true,'Γίνεται επανεκκίνηση…');clearInterval(timer)}else msg('rmsg',false,why(st,r))})};
-+(function(){var t='cat';try{t=localStorage.getItem('sptheme')||'cat'}catch(e){}
-+ function ap(v){document.documentElement.dataset.theme=v;$('theme').value=v}ap(t);
-+ $('theme').onchange=function(){ap(this.value);try{localStorage.setItem('sptheme',this.value)}catch(e){}}})();
++(function(){function ap(){var l=look();$('theme').value=l[0];$('mode').value=l[1]}ap();
++ [['theme','sptheme'],['mode','spmode']].forEach(function(p){$(p[0]).onchange=function(){try{localStorage.setItem(p[1],this.value)}catch(e){}ap()}})})();
 +var ttimer=null;
 +function twhy(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='target'?'Γράψε στόχο: διεύθυνση IP ή όνομα με τελεία, π.χ. example.com.':r.error==='port'?'Γράψε θύρα από 1 έως 65535.':r.error==='mac'?'Για Wake-on-LAN γράψε στον στόχο τη MAC της συσκευής, π.χ. a0:b1:c2:d3:e4:f5.':r.error==='iface'?'Αυτό το δίκτυο δεν υπάρχει τώρα στο router.':r.error==='capture'?'Το φίλτρο δέχεται μόνο λατινικά, αριθμούς και . : / ( ) ! = < > & | - [ ]':'Δεν έγινε ('+(r.error||st)+').'}
 +function tpoll(){req('GET','/api/tool',null,function(st,r){if(st!==200)return;
@@ -4203,6 +4876,37 @@ index 000000000..026416dda
 +['tb1','tb2','tb3'].forEach(function(id){$(id).addEventListener('click',function(e){var t=e.target.getAttribute('data-t');if(!t)return;
 + trun({tool:t,target:$('tt').value.trim(),port:$('tp').value.trim(),iface:$('ti').value})})});
 +var lastS=null,autoTxt='';
++function aps(out){var l=[],re=/^(.*?)\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(\d+)\s+\S+\s+(-?\d+):/i;out.split('\n').forEach(function(x){var m=re.exec(x);if(m&&+m[3]<=14)l.push({n:m[1].trim()||'(κρυφό)',ch:+m[3],s:Math.max(1,+m[4])})});return l.sort(function(a,b){return b.s-a.s})}
++function chdraw(l){var nar=window.innerWidth<=760,W=nar?360:720,H=nar?210:230,b=H-22,g=$('chg'),X=function(c){return 16+(c+1.5)*(W-32)/16},top=Math.max.apply(null,l.map(function(a){return a.s}).concat(40))*1.18,now=(lastS||{}).wifi_client?(lastS||{}).wifi_now:'',taken=[];
++ g.textContent='';g.setAttribute('viewBox','0 0 '+W+' '+H);g.appendChild(svg('path',{'class':'ax',d:'M0 '+b+' H'+W}));for(var c=1;c<=13;c++)g.appendChild(svg('text',{x:X(c),y:H-6,'text-anchor':'middle'},c));
++ var used=false,lab=[];l.forEach(function(a,i){var h=a.s/top*(b-12),x0=X(a.ch-2),x1=X(a.ch+2),me=!used&&!!now&&a.n===now;if(me)used=true;a.me=me;
++  var p=svg('path',{'class':'ap'+(me?' me':''),d:'M'+x0+' '+b+' C'+(x0+(x1-x0)*.18)+' '+(b-h*1.333)+' '+(x1-(x1-x0)*.18)+' '+(b-h*1.333)+' '+x1+' '+b+'Z',style:'animation-delay:'+i*.06+'s;transform-origin:0 '+b+'px'});p.appendChild(svg('title',{},a.n+' · κανάλι '+a.ch+' · σήμα '+a.s));g.appendChild(p);
++  var w=Math.min(a.n.length,16)*6.6+6,y=b-h-5,x=Math.max(w/2,Math.min(W-w/2,X(a.ch)));if(!taken.some(function(t){return Math.abs(t[0]-x)<(t[2]+w)/2&&Math.abs(t[1]-y)<13})){taken.push([x,y,w]);lab.push(svg('text',{'class':'n',x:x,y:y,'text-anchor':'middle'},a.n.length>16?a.n.slice(0,15)+'…':a.n))}});lab.forEach(function(e){g.appendChild(e)});
++ var q=[1,6,11].map(function(c){return [c,l.reduce(function(z,a){return a.me?z:z+Math.max(0,1-Math.abs(a.ch-c)/4)*a.s},0)]}),mx=Math.max(q[0][1],q[1][1],q[2][1],1),mn=Math.min(q[0][1],q[1][1],q[2][1]),bx=$('chq'),tb=$('chtb'),bc=q.filter(function(z){return z[1]===mn})[0][0];bx.textContent='';tb.textContent='';
++ q.forEach(function(z){var d=el('div',z[0]===bc?'best':'');d.appendChild(el('b','','Κανάλι '+z[0]+(z[0]===bc?' ✓':'')));d.appendChild(el('span','',z[0]===bc?'το πιο ήσυχο':z[1]>mx*.7?'πολλά δίκτυα γύρω':'μερικά δίκτυα γύρω'));var ba=el('div','bar'),f=el('i');f.style.width=(z[1]/mx*100).toFixed(0)+'%';ba.appendChild(f);d.appendChild(ba);bx.appendChild(d)});
++ l.forEach(function(a){var tr=el('tr');tr.appendChild(el('td','',a.n+(a.me?' · συνδεδεμένο':'')));tr.appendChild(el('td','m',a.ch));tr.appendChild(el('td','r',a.s));tb.appendChild(tr)});
++ var mine=l.filter(function(a){return a.me})[0];set('chnote',(mine?'Το Speedport μένει στο κανάλι '+mine.ch+', αυτό του δικτύου που είναι συνδεδεμένο. Για άλλο κανάλι, άλλαξέ το σε εκείνο το router. ':'Το κανάλι του δικού σου Wi-Fi αλλάζει στην κάρτα «Wi-Fi». ')+'Η σύγκριση μετρά πόσα δίκτυα ακούγονται και πόσο δυνατά, όχι πόσα δεδομένα στέλνουν.')}
++function chrun(n){req('GET','/api/tool',null,function(st,r){var end=function(t){$('chgo').disabled=false;if(t)msg('chmsg',false,t);else $('chmsg').textContent=''};
++ if(st!==200)return end(why(st,r));if(r.running||r.tool!=='scan'){if(n>0)setTimeout(function(){chrun(n-1)},1000);else end('Η σάρωση δεν τελείωσε.');return}
++ if(/AP-MODE/.test(r.out))return end('Όσο το router εκπέμπει δικό του Wi-Fi χωρίς repeater δεν μπορεί να ψάξει. Κλείσε για λίγο το Wi-Fi και ξαναδοκίμασε.');
++ var l=aps(r.out||'');if(!l.length)return end('Δεν βρέθηκε κανένα δίκτυο. Δοκίμασε ξανά σε λίγα δευτερόλεπτα.');end('');show('chbox',true);chdraw(l)})}
++$('chgo').addEventListener('click',function(){$('chgo').disabled=true;msg('chmsg',true,'Ακούει τα κανάλια…');req('POST','/api/tool',form({tool:'scan'}),function(st,r){if(st===200)setTimeout(function(){chrun(20)},1200);else{$('chgo').disabled=false;msg('chmsg',false,why(st,r))}})});
++var WK={wan:'το router έχασε τη σύνδεσή του',gw:'δεν απαντά το gateway',net:'το gateway απαντά, το internet όχι'};
++function watm(t,d){return new Date(t*1000).toLocaleString('el-GR',d?{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}:{hour:'2-digit',minute:'2-digit'})}
++function wams(v){return (v/10).toLocaleString('el-GR',{maximumFractionDigits:v<100?1:0})+' ms'}
++function wadraw(d){waD=d;var g=$('wagr'),NS='http://www.w3.org/2000/svg',tb=$('waout'),b=d.b||[],o=d.o||[];g.textContent='';tb.textContent='';
++ if(!d.now){set('wast','Δεν μετρά');return}
++ var mx=100,sum=0,n=0,lo=0;b.forEach(function(x){if(x[1]>=0){mx=Math.max(mx,x[1]);sum+=x[1];n++}lo+=x[3]});
++ set('wast',d.down?'Χωρίς internet τώρα':!b.length?'Μόλις ξεκίνησε':(n?wams(sum/n)+' κατά μέσο όρο':'Καμία απάντηση')+' · '+(lo/b.length).toLocaleString('el-GR',{maximumFractionDigits:1})+'% απώλειες');$('wast').className=d.down?'big bad':'big';
++ var r=function(x,y,w,h,f){var e=document.createElementNS(NS,'rect');e.setAttribute('x',x);e.setAttribute('y',y);e.setAttribute('width',w);e.setAttribute('height',h);e.setAttribute('fill',f);g.appendChild(e)};
++ b.forEach(function(x){var i=Math.floor((d.now-x[0])/300),px=720-(i+1)*2.5;if(px<0)return;if(x[1]>=0){var h=Math.max(1.5,x[1]/mx*92);r(px,108-h,2,h,'var(--dl)')}if(x[3]>0)r(px,2,2,Math.max(3,x[3]/100*12),'var(--bad)')});
++ set('waclk',watm(d.now,1)+(d.ntp?' (συγχρονίστηκε '+watm(d.ntp)+')':' (δεν έχει συγχρονιστεί ακόμα)'));
++ if(!o.length){var tr=el('tr'),td=el('td','','Καμία διακοπή από την τελευταία εκκίνηση.');td.style.color='var(--muted)';tr.appendChild(td);tb.appendChild(tr)}
++ o.slice().reverse().slice(0,20).forEach(function(x){var tr=el('tr');tr.appendChild(el('td','m',watm(x[0],1)));tr.appendChild(el('td','r',x[3]?'συνεχίζεται':x[1]<60?x[1]+' δευτ.':dur(x[1])));tr.appendChild(el('td','',WK[x[2]]||''));tb.appendChild(tr)})}
++$('wagr').addEventListener('mousemove',function(e){if(!waD||!waD.now)return;var q=$('wagr').getBoundingClientRect(),i=Math.floor((q.right-e.clientX)/q.width*288),x=(waD.b||[]).filter(function(y){return Math.floor((waD.now-y[0])/300)===i})[0];
++ set('wahov',x?watm(x[0])+' · '+(x[1]>=0?wams(x[1])+' (έως '+wams(x[2])+')':'καμία απάντηση')+' · απώλειες '+x[3]+'%':watm(waD.now-i*300)+' · δεν υπάρχει μέτρηση')});
++function wapoll(){if(!lastS||document.hidden)return;req('GET','/api/watch',null,function(st,r){if(st===200)wadraw(r)})}
++setInterval(wapoll,10000);setTimeout(wapoll,2500);
 +function tjob(o,done,tries){req('POST','/api/tool',form(o),function(st,r){if(st!==200){done(null,twhy(st,r));return}
 + var n=tries||90,w=function(){req('GET','/api/tool',null,function(st2,r2){tpoll();
 +  if(st2===200&&!r2.running&&r2.tool===o.tool)done(r2.out||'');else if(--n>0)setTimeout(w,1000);else done(null,'δεν τελείωσε')})};setTimeout(w,700)})}
@@ -4218,7 +4922,7 @@ index 000000000..026416dda
 + bt.disabled=true;show('arep',false);box.textContent='';show('ares',true);
 + var sy=s.system||{};autoTxt='Speedport NetBSD · αυτόματος έλεγχος\n'+new Date().toLocaleString('el-GR')+'\nRouter: '+(sy.hostname||'')+' · '+(sy.release||'')+'\nWAN: '+(w.state||'—')+' '+(w.ip||'')+' gateway '+gw+'\nΘύρες: '+(s.ports||'')+'\n';
 + steps.forEach(function(p){var d=el('div');d.appendChild(el('span','wt','·'));d.appendChild(el('span','',p.n));d.appendChild(el('small','',''));box.appendChild(d);rows.push(d)});
-+ (function next(){if(i>=steps.length){bt.disabled=false;show('arep',true);return}var p=steps[i],d=rows[i++];
++ (function next(){if(i>=steps.length){if(waD&&waD.now)autoTxt+='\n== Διακοπές από την τελευταία εκκίνηση (έως 24 ώρες μέτρησης)\n'+((waD.o||[]).map(function(x){return watm(x[0],1)+'  '+x[1]+' s  '+(WK[x[2]]||'')}).join('\n')||'καμία')+'\n';bt.disabled=false;show('arep',true);return}var p=steps[i],d=rows[i++];
 +  var fin=function(out,err){var good=out!==null&&p.ok.test(out),m=out&&p.v?p.v.exec(out):null;
 +   d.children[0].className=good?'ok':p.opt?'wt':'no';d.children[0].textContent=good?'✓':p.opt?'–':'✗';d.children[2].textContent=err||(m?m[1]+p.u:good?'':p.opt?'δεν ακούστηκε':'');
 +   autoTxt+='\n== '+p.n+': '+(good?'OK':p.opt?'τίποτα':'ΑΠΟΤΥΧΙΑ')+'\n'+(out||err||'')+'\n';next()};
@@ -4428,10 +5132,10 @@ index 000000000..5c0f3f7dc
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c b/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c
 new file mode 100644
-index 000000000..8235a3491
+index 000000000..4a8824f6c
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c
-@@ -0,0 +1,3631 @@
+@@ -0,0 +1,3868 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -4467,6 +5171,7 @@ index 000000000..8235a3491
 +
 +#include <sys/types.h>
 +#include <sys/param.h>
++#include <sys/ioctl.h>
 +#include <sys/reboot.h>
 +#include <sys/sched.h>
 +#include <sys/socket.h>
@@ -4479,6 +5184,8 @@ index 000000000..8235a3491
 +#include <net/if_dl.h>
 +#include <netinet/in.h>
 +#include <arpa/inet.h>
++#include <net80211/ieee80211.h>
++#include <net80211/ieee80211_ioctl.h>
 +#include <uvm/uvm_extern.h>
 +
 +#include <ctype.h>
@@ -4938,6 +5645,105 @@ index 000000000..8235a3491
 +	bput(b, ",", 1);
 +}
 +
++static bool
++printable(const char *s, size_t min, size_t max)
++{
++	size_t l = strlen(s);
++
++	if (l < min || l > max)
++		return false;
++	for (; *s; s++)
++		if ((u_char)*s < 0x20 || (u_char)*s > 0x7e)
++			return false;
++	return true;
++}
++
++/*
++ * The networks the Wi-Fi may join, in wpa_up.conf: wpa_supplicant takes the
++ * one with the highest priority of those in range, the last one chosen in
++ * the dashboard.  Its name is also in wifi_up.ssid.
++ */
++#define MAXUPNET	8
++
++struct upnet {
++	char	ssid[33];
++	char	psk[64];
++};
++
++static int
++upnets_load(struct upnet *t)
++{
++	char *f = readfile(upconf, 8192), *l, *next, *e;
++	int n = 0;
++
++	if (f == NULL)
++		return 0;
++	memset(t, 0, MAXUPNET * sizeof(*t));
++	for (l = f; l != NULL && n < MAXUPNET; l = next) {
++		if ((next = strchr(l, '\n')) != NULL)
++			*next++ = '\0';
++		while (*l == '\t' || *l == ' ')
++			l++;
++		if (strncmp(l, "ssid=", 5) == 0) {
++			u_int c;
++			int i = 0;
++
++			for (l += 5; i < 32 && sscanf(l, "%2x", &c) == 1 &&
++			    l[1] != '\0'; l += 2)
++				t[n].ssid[i++] = (char)c;
++			t[n].ssid[i] = '\0';
++		} else if (strncmp(l, "psk=\"", 5) == 0 &&
++		    (e = strrchr(l + 5, '"')) != NULL) {
++			*e = '\0';
++			strlcpy(t[n].psk, l + 5, sizeof(t[n].psk));
++		} else if (*l == '}') {
++			if (t[n].ssid[0] != '\0' && t[n].psk[0] != '\0')
++				n++;
++			else
++				memset(&t[n], 0, sizeof(t[n]));
++		}
++	}
++	explicit_memset(f, 0, strlen(f));
++	free(f);
++	return n;
++}
++
++static bool
++upnets_save(const struct upnet *t, int n)
++{
++	struct buf b = { NULL, 0, 0 };
++	char name[40];
++	bool ok;
++
++	if (n == 0) {
++		unlink(upssidfile);
++		return unlink(upconf) == 0 || errno == ENOENT;
++	}
++	for (int i = 0; i < n; i++) {
++		bprintf(&b, "network={\n\tssid=");
++		for (const char *p = t[i].ssid; *p; p++)
++			bprintf(&b, "%02x", (u_char)*p);
++		bprintf(&b, "\n\tscan_ssid=1\n\tkey_mgmt=WPA-PSK\n"
++		    "\tproto=RSN\n\tpsk=\"%s\"\n\tpriority=%d\n}\n",
++		    t[i].psk, n - i);
++	}
++	snprintf(name, sizeof(name), "%s\n", t[0].ssid);
++	ok = b.p != NULL && writefile(upconf, b.p, 0600) &&
++	    writefile(upssidfile, name, 0644);
++	free(b.p);
++	return ok;
++}
++
++static int
++upnets_find(const struct upnet *t, int n, const char *ssid)
++{
++
++	for (int i = 0; i < n; i++)
++		if (strcmp(t[i].ssid, ssid) == 0)
++			return i;
++	return -1;
++}
++
 +static void
 +status_wifi(struct buf *b)
 +{
@@ -4954,6 +5760,37 @@ index 000000000..8235a3491
 +	/* the network to join (never its passphrase), the Internet interface */
 +	bkv(b, "wifi_upssid", up != NULL && access(upconf, F_OK) == 0 ? up : "");
 +	bkv(b, "uplink", ul != NULL && *ul != '\0' ? ul : "wan0");
++	/* the one it is on, and all it knows */
++	{
++		struct ieee80211_nwid nw;
++		struct ifreq ifr;
++		struct upnet t[MAXUPNET];
++		char now[IEEE80211_NWID_LEN + 1] = "";
++		int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), n;
++
++		memset(&ifr, 0, sizeof(ifr));
++		memset(&nw, 0, sizeof(nw));
++		strlcpy(ifr.ifr_name, "bnw0", sizeof(ifr.ifr_name));
++		ifr.ifr_data = (void *)&nw;
++		if (s >= 0 && ioctl(s, SIOCG80211NWID, &ifr) == 0 &&
++		    nw.i_len <= IEEE80211_NWID_LEN) {
++			memcpy(now, nw.i_nwid, nw.i_len);
++			now[nw.i_len] = '\0';
++		}
++		if (s >= 0)
++			close(s);
++		if (printable(now, 1, 32))
++			bkv(b, "wifi_now", now);
++		n = upnets_load(t);
++		bprintf(b, "\"wifi_nets\":[");
++		for (int i = 0; i < n; i++) {
++			bstr(b, t[i].ssid);
++			bput(b, ",", 1);
++		}
++		explicit_memset(t, 0, sizeof(t));
++		bend(b, ']');
++		bput(b, ",", 1);
++	}
 +	free(up);
 +	free(ul);
 +}
@@ -5351,36 +6188,65 @@ index 000000000..8235a3491
 + * The name goes in as hex, so nothing in it can break out of the file;
 + * a quoted passphrase ends at the last quote of its line.
 + */
++/* this network first; without a passphrase it must be a known one */
 +static bool
 +upconf_save(const char *ssid, const char *psk)
 +{
-+	struct buf b = { NULL, 0, 0 }, n = { NULL, 0, 0 };
++	struct upnet t[MAXUPNET + 1], x;
++	int n = upnets_load(t), i = upnets_find(t, n, ssid);
 +	bool ok;
 +
-+	bprintf(&b, "network={\n\tssid=");
-+	for (const char *p = ssid; *p; p++)
-+		bprintf(&b, "%02x", (u_char)*p);
-+	bprintf(&b, "\n\tscan_ssid=1\n\tkey_mgmt=WPA-PSK\n\tproto=RSN\n"
-+	    "\tpsk=\"%s\"\n}\n", psk);
-+	bprintf(&n, "%s\n", ssid);
-+	ok = b.p != NULL && n.p != NULL && writefile(upconf, b.p, 0600) &&
-+	    writefile(upssidfile, n.p, 0644);
-+	free(b.p);
-+	free(n.p);
++	memset(&x, 0, sizeof(x));
++	if (i >= 0)
++		x = t[i];
++	else if (psk == NULL)
++		return false;
++	else
++		i = n < MAXUPNET ? n++ : n - 1;	/* the oldest goes */
++	strlcpy(x.ssid, ssid, sizeof(x.ssid));
++	if (psk != NULL)
++		strlcpy(x.psk, psk, sizeof(x.psk));
++	memmove(&t[1], &t[0], (size_t)i * sizeof(t[0]));
++	t[0] = x;
++	ok = upnets_save(t, n);
++	explicit_memset(t, 0, sizeof(t));
++	explicit_memset(&x, 0, sizeof(x));
 +	return ok;
 +}
 +
-+static bool
-+printable(const char *s, size_t min, size_t max)
++/* forget one of the networks */
++static void
++api_wifinet(int fd, struct kv *f)
 +{
-+	size_t l = strlen(s);
++	struct kv conf = { 0 };
++	struct upnet t[MAXUPNET];
++	const char *ssid = kv_get(f, "forget"), *on, *mode;
++	int n = upnets_load(t), i;
++	bool client, ok;
 +
-+	if (l < min || l > max)
-+		return false;
-+	for (; *s; s++)
-+		if ((u_char)*s < 0x20 || (u_char)*s > 0x7e)
-+			return false;
-+	return true;
++	i = ssid == NULL ? -1 : upnets_find(t, n, ssid);
++	kv_load(&conf, conffile);
++	on = kv_get(&conf, "WIFI_ON");
++	mode = kv_get(&conf, "WIFI_MODE");
++	client = on != NULL && strcmp(on, "yes") == 0 && mode != NULL &&
++	    strcmp(mode, "ap") != 0;
++	kv_free(&conf);
++	if (i < 0 || (client && n == 1)) {
++		explicit_memset(t, 0, sizeof(t));
++		reply_err(fd, 400, i < 0 ? "invalid" : "lastnet");
++		return;
++	}
++	n--;
++	memmove(&t[i], &t[i + 1], (size_t)(n - i) * sizeof(t[0]));
++	ok = upnets_save(t, n);
++	explicit_memset(t, 0, sizeof(t));
++	if (!ok) {
++		reply_err(fd, 500, "save");
++		return;
++	}
++	reply_json(fd, 200, "{\"saved\":true}");
++	if (client)
++		run_rc("wifi on");
 +}
 +
 +/*
@@ -5507,8 +6373,8 @@ index 000000000..8235a3491
 +	const char *on = kv_get(f, "on"), *ssid = kv_get(f, "ssid");
 +	const char *psk = kv_get(f, "psk"), *p;
 +	const char *mode = kv_get(f, "mode"), *upssid = kv_get(f, "upssid");
-+	const char *uppsk = kv_get(f, "uppsk");
-+	bool client;
++	const char *uppsk = kv_get(f, "uppsk"), *uprate = kv_get(f, "uprate");
++	bool client, repeater;
 +	char s[8];
 +	size_t l;
 +	long chan;
@@ -5516,10 +6382,12 @@ index 000000000..8235a3491
 +	/* what the page asked for, without the values that are secret */
 +	if (mode == NULL)
 +		mode = "ap";
-+	client = strcmp(mode, "client") == 0;
++	repeater = strcmp(mode, "repeater") == 0;
++	client = repeater || strcmp(mode, "client") == 0;
 +	fprintf(stderr, "wifi: on=%s mode=%s psk=%s uppsk=%s\n",
 +	    on == NULL ? "-" : strcmp(on, "yes") == 0 ? "yes" :
-+	    strcmp(on, "no") == 0 ? "no" : "?", client ? "client" : "ap",
++	    strcmp(on, "no") == 0 ? "no" : "?",
++	    repeater ? "repeater" : client ? "client" : "ap",
 +	    psk != NULL && *psk != '\0' ? "given" : "none",
 +	    uppsk != NULL && *uppsk != '\0' ? "given" : "none");
 +	if (!client && strcmp(mode, "ap") != 0) {
@@ -5529,6 +6397,14 @@ index 000000000..8235a3491
 +
 +	if (on == NULL || (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0) ||
 +	    ssid == NULL || !num(kv_get(f, "chan"), 1, 11, &chan)) {
++		reply_err(fd, 400, "invalid");
++		return;
++	}
++	/* highest rate from the other network; not given: as it was */
++	if (uprate != NULL && strcmp(uprate, "0") != 0 &&
++	    strcmp(uprate, "11") != 0 && strcmp(uprate, "12") != 0 &&
++	    strcmp(uprate, "24") != 0 && strcmp(uprate, "36") != 0 &&
++	    strcmp(uprate, "48") != 0 && strcmp(uprate, "54") != 0) {
 +		reply_err(fd, 400, "invalid");
 +		return;
 +	}
@@ -5561,21 +6437,17 @@ index 000000000..8235a3491
 +			return;
 +		}
 +		free(b.p);
-+	} else if (!client && strcmp(on, "yes") == 0 &&
++	} else if ((!client || repeater) && strcmp(on, "yes") == 0 &&
 +	    access(pskfile, F_OK) != 0) {
 +		reply_err(fd, 400, "nopsk");
 +		return;
 +	}
-+	/* the network to join: a new name needs its passphrase again */
++	/* the network to join: a new name needs its passphrase */
 +	if (upssid != NULL && *upssid != '\0') {
-+		char *old = readfile(upssidfile, 64);
-+		bool same;
++		struct upnet t[MAXUPNET];
++		const bool known = upnets_find(t, upnets_load(t), upssid) >= 0;
 +
-+		if (old != NULL)
-+			old[strcspn(old, "\n")] = '\0';
-+		same = old != NULL && strcmp(old, upssid) == 0 &&
-+		    access(upconf, F_OK) == 0;
-+		free(old);
++		explicit_memset(t, 0, sizeof(t));
 +		if (!printable(upssid, 1, 32)) {
 +			reply_err(fd, 400, "upssid");
 +			return;
@@ -5589,8 +6461,11 @@ index 000000000..8235a3491
 +				reply_err(fd, 500, "save");
 +				return;
 +			}
-+		} else if (!same) {
++		} else if (!known) {
 +			reply_err(fd, 400, "uppsk");
++			return;
++		} else if (!upconf_save(upssid, NULL)) {
++			reply_err(fd, 500, "save");
 +			return;
 +		}
 +	}
@@ -5600,7 +6475,10 @@ index 000000000..8235a3491
 +	}
 +	kv_load(&conf, conffile);
 +	kv_set(&conf, "WIFI_ON", on);
-+	kv_set(&conf, "WIFI_MODE", client ? "client" : "ap");
++	kv_set(&conf, "WIFI_MODE", repeater ? "repeater" :
++	    client ? "client" : "ap");
++	if (uprate != NULL)
++		kv_set(&conf, "WIFI_UPRATE", uprate);
 +	kv_set(&conf, "WIFI_SSID", ssid);
 +	snprintf(s, sizeof(s), "%ld", chan);
 +	kv_set(&conf, "WIFI_CHAN", s);
@@ -7436,6 +8314,60 @@ index 000000000..8235a3491
 +		argv[n++] = __UNCONST("/bin/sh");
 +		argv[n++] = __UNCONST("/etc/rc.router");
 +		argv[n++] = __UNCONST("scan");
++	} else if (strcmp(tool, "radio") == 0) {
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("radio");
++	} else if (strcmp(tool, "rxgain") == 0) {
++		if (strlen(target) != 1 || *target < '0' || *target > '5') {
++			reply_err(fd, 400, "target");
++			return;
++		}
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("rxgain");
++		argv[n++] = __UNCONST(target);
++	} else if (strcmp(tool, "txset") == 0) {
++		if (strlen(target) != 1 || *target < '0' || *target > '3') {
++			reply_err(fd, 400, "target");
++			return;
++		}
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("txset");
++		argv[n++] = __UNCONST(target);
++	} else if (strcmp(tool, "wmm") == 0) {
++		if (strcmp(target, "0") != 0 && strcmp(target, "1") != 0) {
++			reply_err(fd, 400, "target");
++			return;
++		}
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("wmm");
++		argv[n++] = __UNCONST(target);
++	} else if (strcmp(tool, "stacap") == 0) {
++		if (strncmp(target, "0x", 2) != 0 || strlen(target) > 7 ||
++		    target[2] == '\0' || strspn(target + 2,
++		    "0123456789abcdef") != strlen(target + 2)) {
++			reply_err(fd, 400, "target");
++			return;
++		}
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("stacap");
++		argv[n++] = __UNCONST(target);
++	} else if (strcmp(tool, "rxset") == 0) {
++		if (*target == '\0' || strlen(target) > 120 ||
++		    strspn(target, "0123456789abcdeft.=,") != strlen(target)) {
++			reply_err(fd, 400, "target");
++			return;
++		}
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("rxset");
++		argv[n++] = __UNCONST(target);
++	} else if (strcmp(tool, "klog") == 0) {
++		argv[n++] = __UNCONST("/sbin/dmesg");
 +	} else if (strcmp(tool, "arp") == 0) {
 +		argv[n++] = __UNCONST("/usr/sbin/arp");
 +		argv[n++] = __UNCONST("-an");
@@ -7860,6 +8792,13 @@ index 000000000..8235a3491
 +		api_tool_get(fd);
 +		return;
 +	}
++	if (get && strcmp(r.path, "/api/watch") == 0) {
++		char *w = readfile("/tmp/watch.json", 65536);	/* spwatch */
++
++		reply_json(fd, 200, w != NULL && *w != '\0' ? w : "{}");
++		free(w);
++		return;
++	}
 +	if (get && strcmp(r.path, "/api/backup") == 0) {
 +		api_backup(fd);
 +		return;
@@ -7922,6 +8861,8 @@ index 000000000..8235a3491
 +		api_mirror(fd, &form);
 +	else if (strcmp(r.path, "/api/wifi") == 0)
 +		api_wifi(fd, &form);
++	else if (strcmp(r.path, "/api/wifinet") == 0)
++		api_wifinet(fd, &form);
 +	else if (strcmp(r.path, "/api/mqtt") == 0)
 +		api_mqtt(fd, &form);
 +	else if (strcmp(r.path, "/api/block") == 0)

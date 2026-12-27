@@ -1,10 +1,10 @@
 # NetBSD patches
 
-Four patches against the `netbsd-11` branch of NetBSD, base commit
+Five patches against the `netbsd-11` branch of NetBSD, base commit
 `bd093258827718678b6429ea385e8918c673db29`. Together they give exactly the
-tree of `speedport-bcm63381` at commit `fcd221cfb` in the fork
+tree of `speedport-bcm63381` at commit `1a28643f6` in the fork
 [`Gyuri1999/src`](https://github.com/Gyuri1999/src/tree/speedport-bcm63381),
-which has the same work as 68 separate commits. Development happens there;
+which has the same work as 109 separate commits. Development happens there;
 the patches are a snapshot.
 
 | Patch | What it adds |
@@ -13,6 +13,7 @@ the patches are a snapshot.
 | `0002-evbmips-bcm63381-port-and-drivers.patch` | `sys/arch/evbmips/bcm63381` and the kernel configurations |
 | `0003-b43-n-phy-code-from-linux.patch` | N-PHY and radio code of Linux b43 with a compatibility layer (**GPL-2.0**) |
 | `0004-bcm63381ramdisk-router-userland.patch` | the memory disk: router scripts, daemons, web interface |
+| `0005-net80211-802.11n.patch` | 802.11n in `net80211`: HT elements, A-MPDU in both directions, MCS rates |
 
 ```sh
 git checkout bd093258827718678b6429ea385e8918c673db29

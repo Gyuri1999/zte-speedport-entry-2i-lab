@@ -354,10 +354,10 @@ index 000000000..82e18e5e1
 +#include <mips/mips/bus_space_alignstride_chipdep.c>
 diff --git a/sys/arch/evbmips/bcm63381/bcm63381reg.h b/sys/arch/evbmips/bcm63381/bcm63381reg.h
 new file mode 100644
-index 000000000..d2f382884
+index 000000000..6b27672e2
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcm63381reg.h
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,123 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -475,6 +475,7 @@ index 000000000..d2f382884
 +/* Data is the low half of this word: write = TX, read = RX. */
 +#define	UART_FIFO		0x14
 +#define	 UART_FIFO_DATA(v)	((v) & 0xff)
++#define	 UART_FIFO_ANYERR	0x0700	/* framing, parity, break */
 +
 +#define	BCM63381_UART_FIFO_SIZE	16
 +#define	BCM63381_UART_BAUD	115200	/* left programmed by CFE/Linux */
@@ -2452,10 +2453,10 @@ index 000000000..ae2fd6d06
 +}
 diff --git a/sys/arch/evbmips/bcm63381/bcmpcie.c b/sys/arch/evbmips/bcm63381/bcmpcie.c
 new file mode 100644
-index 000000000..a3742324e
+index 000000000..9bdc5da2b
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcmpcie.c
-@@ -0,0 +1,365 @@
+@@ -0,0 +1,367 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -2502,6 +2503,8 @@ index 000000000..a3742324e
 +#define	PCIE_EXT_CFG_INDEX	0x9000
 +#define	PCIE_DL_STATUS		0x1048
 +#define	 PCIE_DL_LINK_UP	0x2000
++#define	PCIE_INTR_MASK_CLR	0x940c	/* write 1 to unmask; mask at 0x9404 */
++#define	 PCIE_INTR_INTX		0x0000001e	/* INTA to INTD */
 +#define	PCIE_REG_SIZE		0xa000
 +#define	MISC_PCIE_CTRL		0x0200	/* SoC miscPCIECtrl */
 +#define	 MISC_PCIE_CORE_RESET_N	0x00000001
@@ -2673,10 +2676,10 @@ index 000000000..a3742324e
 +{
 +
 +	aprint_normal("bcmpcie: reset state: 4008 %08x 4068 %08x 406c %08x "
-+	    "0408 %08x 040c %08x 830c %08x 0188 %08x 40ac %08x\n",
++	    "0408 %08x 040c %08x 9404 %08x 0188 %08x 40ac %08x\n",
 +	    rd(sc, 0x4008), rd(sc, 0x4068), rd(sc, 0x406c), rd(sc, 0x0408),
-+	    rd(sc, 0x040c), rd(sc, 0x830c), rd(sc, 0x0188), rd(sc, 0x40ac));
-+	wr(sc, 0x8314, 0x1e);			/* unmask INTA..INTD */
++	    rd(sc, 0x040c), rd(sc, 0x9404), rd(sc, 0x0188), rd(sc, 0x40ac));
++	wr(sc, PCIE_INTR_MASK_CLR, PCIE_INTR_INTX);
 +	wr(sc, 0x043c, (rd(sc, 0x043c) & ~0x00ffffffU) | 0x060400);
 +	wr(sc, 0x400c, 0xa0000000);		/* CPU to PCIe window 0 */
 +	wr(sc, 0x4070, 0xbff0a000);		/* its base and limit */
@@ -2823,10 +2826,10 @@ index 000000000..a3742324e
 +}
 diff --git a/sys/arch/evbmips/bcm63381/bcmuart.c b/sys/arch/evbmips/bcm63381/bcmuart.c
 new file mode 100644
-index 000000000..f31959201
+index 000000000..d41589d84
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcmuart.c
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,522 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -3084,6 +3087,12 @@ index 000000000..f31959201
 +	put = sc->sc_rput;
 +	while (UART_MCTL_RXFIFOFILL(mctl = RD(sc->sc_va, UART_MCTL)) > 0) {
 +		d = RD(sc->sc_va, UART_FIFO);
++		/*
++		 * An unpowered adapter holds the line low: breaks without
++		 * end.  Echoing them would keep the CPU busy for good.
++		 */
++		if ((d & UART_FIFO_ANYERR) != 0)
++			continue;
 +		if (((put + 1) & (BCMUART_RBUF_SIZE - 1)) == sc->sc_rget) {
 +			sc->sc_rovfl++;
 +			continue;
@@ -3345,10 +3354,10 @@ index 000000000..f31959201
 +}
 diff --git a/sys/arch/evbmips/bcm63381/if_bnw.c b/sys/arch/evbmips/bcm63381/if_bnw.c
 new file mode 100644
-index 000000000..24fe69602
+index 000000000..23ea82840
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/if_bnw.c
-@@ -0,0 +1,1938 @@
+@@ -0,0 +1,4091 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -3384,6 +3393,7 @@ index 000000000..24fe69602
 +#include <sys/mbuf.h>
 +#include <sys/socket.h>
 +#include <sys/sockio.h>
++#include <sys/sysctl.h>
 +#include <sys/systm.h>
 +
 +#include <net/if.h>
@@ -3391,6 +3401,8 @@ index 000000000..24fe69602
 +#include <net/if_ether.h>
 +#include <net/if_media.h>
 +#include <net/bpf.h>
++#include <netinet/in.h>
++#include <netinet/ip.h>
 +
 +#include <net80211/ieee80211_var.h>
 +#include <net80211/ieee80211_amrr.h>
@@ -3482,6 +3494,18 @@ index 000000000..24fe69602
 +#define	BNW_NSLOTS		64
 +#define	BNW_NGROUPKEYS		4	/* chip key slots 0-3: default keys */
 +#define	BNW_NKEYS		(BNW_NGROUPKEYS + 50)
++/*
++ * Received A-MPDUs: at most 16 frames and 16 KB, a quarter of the receive
++ * ring, and 8 us between the frames as in brcmsmac.
++ */
++#define	BNW_BA_RXWIN		16
++#define	BNW_AMPDU_PARAMS	(1 | 6 << 2)
++#define	BNW_NMCS		8	/* one spatial stream */
++/* sent A-MPDUs */
++#define	BNW_BA_TXWIN		64	/* window, a power of two */
++#define	BNW_BA_TXMAX		32	/* frames in one */
++#define	BNW_BA_TXQLEN		128	/* frames that wait for the window */
++#define	BNW_BA_TXTRIES		10
 +#define	BNW_ALGO_AES		3	/* b43 B43_SEC_ALGO_AES */
 +
 +/* copy of a chip key slot; the chip forgets them at every bnw_init() */
@@ -3492,10 +3516,54 @@ index 000000000..24fe69602
 +	uint8_t		hk_mac[IEEE80211_ADDR_LEN];
 +};
 +
++/* Block Ack agreement for what we send to a station */
++struct bnw_txba {
++	enum { BNW_BA_OFF, BNW_BA_ASKED, BNW_BA_ON } ba_state;
++	uint8_t			ba_dialog, ba_tries;
++	uint8_t			ba_wait;	/* seconds until the next try */
++	uint8_t			ba_win;
++	uint8_t			ba_inflight;	/* A-MPDUs in the ring */
++	bool			ba_want;	/* there is traffic */
++	bool			ba_bar, ba_tim;
++	uint16_t		ba_gen;		/* counts agreements */
++	uint16_t		ba_start, ba_next;	/* sequence numbers */
++	struct mbuf		*ba_m[BNW_BA_TXWIN];
++	uint8_t			ba_try[BNW_BA_TXWIN];
++	uint8_t			ba_st[BNW_BA_TXWIN];
++#define	BNW_BA_FREE	0
++#define	BNW_BA_WAIT	1		/* to be sent */
++#define	BNW_BA_SENT	2		/* in the ring */
++#define	BNW_BA_DONE	3		/* but an earlier one is not */
++	struct ifqueue		ba_txq;
++};
++
 +struct bnw_node {
 +	struct ieee80211_node	bn_ni;		/* must be first */
 +	struct ieee80211_amrr_node bn_amn;
++	uint8_t			bn_mcs;		/* 802.11n: transmit rate */
++	uint8_t			bn_maxmcs;
++	uint8_t			bn_htseq;	/* counts frames, for probes */
++	/* by MCS: frames, those acknowledged at once, their share in 1/256 */
++	uint16_t		bn_htcnt[8], bn_htok[8];
++	uint16_t		bn_htprob[8];	/* 0: not known */
++	struct bnw_txba		bn_ba;
++	TAILQ_ENTRY(bnw_node)	bn_balist;	/* while BNW_BA_ON */
 +};
++
++/*
++ * Sets of receive gains, see bnw_nphy_rxgain().  Set 3 is better for a weak
++ * access point; a strong one saturates the receiver with it (at -20 dBm
++ * 0.7 Mb/s instead of 7).  The signal strength is only right with set 0.
++ */
++#define	BNW_RXGAIN_NEAR		0
++#define	BNW_RXGAIN_FAR		3
++#define	BNW_RXGAIN_AUTO		4	/* sysctl: choose between the two */
++#define	BNW_RXGAIN_VENDOR	5	/* as the vendor driver: the default */
++#define	BNW_RXGAIN_WEAK		(-38)	/* dBm: below, the far set */
++#define	BNW_RXGAIN_STRONG	(-33)	/* dBm: from here on, back again */
++#define	BNW_RXGAIN_FRAMES	5	/* to know the signal */
++#define	BNW_RXGAIN_DEAF		3	/* s without them */
++#define	BNW_RXGAIN_AGAIN	60	/* s between two looks */
 +
 +struct bnw_softc {
 +	device_t		sc_dev;
@@ -3519,6 +3587,15 @@ index 000000000..24fe69602
 +	struct ieee80211com	sc_ic;
 +	int			(*sc_newstate)(struct ieee80211com *,
 +				    enum ieee80211_state, int);
++	/*
++	 * bnw1: an access point next to bnw0 as a station (repeater), on
++	 * the channel and with the address of bnw0.  sc_apon: it is on the
++	 * air, that is, both are in the RUN state.
++	 */
++	struct ethercom		sc_apec;
++#define	sc_apif			sc_apec.ec_if
++	struct ieee80211com	sc_apic;
++	bool			sc_apon;
 +	pci_intr_handle_t	sc_pih;
 +	bool			sc_intr_ok;
 +	void			*sc_ih;
@@ -3539,6 +3616,45 @@ index 000000000..24fe69602
 +	bool			sc_txbusy[BNW_NSLOTS], sc_txnoack[BNW_NSLOTS];
 +	struct ieee80211_node	*sc_txni[BNW_NSLOTS];
 +	bool			sc_txrc[BNW_NSLOTS];	/* counts for AMRR */
++	int8_t			sc_txmcs[BNW_NSLOTS];	/* -1: not 802.11n */
++	uint8_t			sc_txagg[BNW_NSLOTS];	/* in an A-MPDU */
++#define	BNW_AGG_MORE	1
++#define	BNW_AGG_LAST	2
++	uint16_t		sc_txseq[BNW_NSLOTS], sc_txgen[BNW_NSLOTS];
++	TAILQ_HEAD(, bnw_node)	sc_balist;
++	int			sc_ampdutx;	/* sysctl */
++	struct {
++		u_int		asked, agreed, refused;
++		u_int		ampdus, frames, again, lost;
++		u_int		noba, supr, bar, qdrop, nostat;
++	} sc_bs;
++	/* 802.11n; frames sent, sent without a retry, received, by MCS */
++	int			sc_ht, sc_htmcs;	/* sysctl */
++	int			sc_httest;	/* sysctl, BNW_HTTEST_* */
++	u_int			sc_nmcstx[BNW_NMCS], sc_nmcsok[BNW_NMCS];
++	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
++	/* station: data frames to us by rate code of the PLCP header */
++	u_int			sc_nstarx[2][16], sc_nstaretry[2][16];
++	int			sc_rxgain;	/* set of receive gains */
++	bool			sc_rxgain_done;	/* it is in the chip */
++	bool			sc_rxmanual;	/* set by sysctl, stays */
++	bool			sc_rxfar;	/* far set chosen for this AP */
++	int			sc_rxwait;	/* s until the next look */
++	int			sc_rxlook;	/* s of this look */
++	int			sc_rxsum, sc_rxn;	/* signal, set 0 */
++	time_t			sc_lastap;	/* last frame of our access point */
++	u_int			sc_naplost;	/* times it was gone */
++	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
++	int			sc_stacap;	/* BNW_STACAP_*, HT capabilities */
++	int			sc_txset;	/* BNW_TXSET_* */
++	u_int			sc_namsdu;
++	u_int			sc_nrxform[6];	/* bnw_rxforms */
++	int			sc_rxdbm;	/* last frame of a station */
++	int			sc_rxchain[2];	/* the same for each chain */
++	int			sc_txant;	/* BNW_TXANT_*, sysctl */
++	int			sc_txpower;	/* limit in dBm, 0 = none */
++	int			sc_regaddr;	/* sysctl, bring-up aid */
++	struct sysctllog	*sc_sysctllog;
 +	struct ieee80211_amrr	sc_amrr;
 +	struct bnw_hwkey	sc_hwkey[BNW_NKEYS];
 +	u_int			sc_nrxnodec;
@@ -3546,7 +3662,10 @@ index 000000000..24fe69602
 +	u_int			sc_amrrtick;
 +	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 +	int			sc_dbgtick;
++	int			sc_txcal;
++	int			sc_txcalchan;	/* calibrated for this channel */
 +	struct mbuf		*sc_beacon;	/* access point mode */
++	struct ieee80211com	*sc_bcnic;	/* whose beacon it is */
 +	struct ieee80211_beacon_offsets sc_bo;
 +	bool			sc_beacon_dirty;
 +	void			(*sc_set_tim)(struct ieee80211_node *, int);
@@ -3557,6 +3676,17 @@ index 000000000..24fe69602
 +
 +CFATTACH_DECL_NEW(bnw, sizeof(struct bnw_softc),
 +    bnw_match, bnw_attach, NULL, NULL);
++
++static void	bnw_ap_on(struct bnw_softc *);
++static void	bnw_ap_off(struct bnw_softc *);
++static int	bnw_ap_init(struct ifnet *);
++static void	bnw_ap_stop(struct ifnet *, int);
++
++static inline struct ieee80211com *
++bnw_ifp2ic(struct bnw_softc *sc, const struct ifnet *ifp)
++{
++	return ifp == &sc->sc_apif ? &sc->sc_apic : &sc->sc_ic;
++}
 +
 +static inline uint32_t
 +bnw_rd4(struct bnw_softc *sc, bus_size_t o)
@@ -3941,8 +4071,24 @@ index 000000000..24fe69602
 +#define	 BNW_RXH_DEC		0x8	/* decryption attempted */
 +#define	 BNW_RXH_DECERR		0x10
 +#define	BNW_RXH_MACTIME		20
++
++/*
++ * hw.bnw0.stacap: what we say about ourselves when we join a network.  The
++ * low 16 bits are the HT capabilities.
++ */
++#define	BNW_STACAP_HT		0x0ffff
++#define	BNW_STACAP_2STREAMS	0x10000
++#define	BNW_STACAP_LONGPRE	0x20000	/* no short 802.11b preamble */
++#define	BNW_STACAP_ALL		0x3ffff
++
++/* forms of received frames that hw.bnw0.htstats counts */
++static const char * const bnw_rxforms[] =
++    { "sgi", "stbc", "ldpc", "wide", "type3", "shortpre" };
 +#define	BNW_PLCP_LEN		6
 +#define	BNW_TXH_LEN		118
++#define	BNW_TXH_AMPDU_FIRST	0x0200		/* in the first word */
++#define	BNW_TXH_AMPDU_MIDDLE	0x0400
++#define	BNW_TXH_AMPDU_LAST	0x0600		/* also a single frame */
 +#define	BNW_TX_COOKIE		0x2000		/* (FIFO + 1) << 12 */
 +#define	BNW_MC_COOKIE		0x5000
 +
@@ -3951,6 +4097,9 @@ index 000000000..24fe69602
 +static void	bnw_start(struct ifnet *);
 +static void	bnw_stop(struct ifnet *, int);
 +static void	bnw_beacon_upload(struct bnw_softc *);
++static void	bnw_ba_run(struct bnw_softc *);
++static void	bnw_ba_tick(struct bnw_softc *, struct bnw_node *);
++static void	bnw_ba_txdone(struct bnw_softc *, int, bool, int, uint64_t);
 +
 +static int
 +bnw_dma_alloc(struct bnw_softc *sc, bus_dma_segment_t *seg, uint8_t **kvap)
@@ -4055,16 +4204,60 @@ index 000000000..24fe69602
 +		sc->sc_curchan = chan;
 +}
 +
++/*
++ * Station and access point at once: whose frame is it?  Both have the same
++ * address, so go by the direction and by the sender.
++ */
++static struct ieee80211com *
++bnw_rx_ic(struct bnw_softc *sc, const struct ieee80211_frame_min *wh)
++{
++	const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
++
++	if (!sc->sc_apon)
++		return &sc->sc_ic;
++	if (type == IEEE80211_FC0_TYPE_DATA) {
++		switch (wh->i_fc[1] & IEEE80211_FC1_DIR_MASK) {
++		case IEEE80211_FC1_DIR_TODS:
++			return &sc->sc_apic;
++		case IEEE80211_FC1_DIR_FROMDS:
++			return &sc->sc_ic;
++		}
++	} else if (type == IEEE80211_FC0_TYPE_MGT) {
++		switch (wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) {
++		case IEEE80211_FC0_SUBTYPE_ASSOC_REQ:
++		case IEEE80211_FC0_SUBTYPE_REASSOC_REQ:
++		case IEEE80211_FC0_SUBTYPE_PROBE_REQ:
++			return &sc->sc_apic;
++		case IEEE80211_FC0_SUBTYPE_ASSOC_RESP:
++		case IEEE80211_FC0_SUBTYPE_REASSOC_RESP:
++		case IEEE80211_FC0_SUBTYPE_PROBE_RESP:
++		case IEEE80211_FC0_SUBTYPE_BEACON:
++			return &sc->sc_ic;
++		}
++	}
++	return IEEE80211_ADDR_EQ(wh->i_addr2, sc->sc_ic.ic_bss->ni_bssid) ?
++	    &sc->sc_ic : &sc->sc_apic;
++}
++
++/* Index of a received rate: 0 to 3 are the CCK rates, or the OFDM code. */
++static int
++bnw_plcp_code(int ofdm, uint8_t plcp)
++{
++	if (ofdm)
++		return plcp & 0xf;
++	return plcp == 0x0a ? 0 : plcp == 0x14 ? 1 : plcp == 0x37 ? 2 : 3;
++}
++
 +static void
 +bnw_rxeof(struct bnw_softc *sc)
 +{
-+	struct ieee80211com *ic = &sc->sc_ic;
++	struct ieee80211com *ic;
 +	struct ifnet *ifp = &sc->sc_if;
 +	struct ieee80211_node *ni;
 +	struct mbuf *m;
 +	uint32_t macst;
 +	uint8_t *b, fc0;
-+	int cur, len, flen, pad, i, rssi;
++	int cur, len, flen, pad, i, rssi, align;
 +
 +	cur = (bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) & 0x1fff) / 16;
 +	if (cur >= BNW_NSLOTS)
@@ -4081,24 +4274,37 @@ index 000000000..24fe69602
 +		flen = len - pad - BNW_PLCP_LEN;
 +		if (len == 0 || (macst & (BNW_RXH_FCSERR | BNW_RXH_DECERR)) ||
 +		    flen < (int)sizeof(struct ieee80211_frame_min) +
-+		    IEEE80211_CRC_LEN || flen > MCLBYTES ||
++		    IEEE80211_CRC_LEN ||
 +		    len > BNW_BUFSIZE - BNW_RX_FRAMEOFF) {
 +			if_statinc(ifp, if_ierrors);
 +			goto next;
 +		}
 +		/*
 +		 * With "keep control frames" the chip also hands up every
-+		 * ACK, RTS and CTS; only PS-Poll is of use to net80211.
++		 * ACK, RTS and CTS; only PS-Poll and Block Ack Request are
++		 * of use to net80211.
 +		 */
 +		fc0 = b[BNW_RX_FRAMEOFF + pad + BNW_PLCP_LEN];
 +		if ((fc0 & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_CTL &&
 +		    (fc0 & IEEE80211_FC0_SUBTYPE_MASK) !=
 +		    IEEE80211_FC0_SUBTYPE_PS_POLL &&
-+		    ic->ic_opmode != IEEE80211_M_MONITOR)
++		    (fc0 & IEEE80211_FC0_SUBTYPE_MASK) !=
++		    IEEE80211_FC0_SUBTYPE_BAR &&
++		    sc->sc_ic.ic_opmode != IEEE80211_M_MONITOR)
 +			goto next;
++		/* the QoS header is 26 bytes: keep the IP header aligned */
++		align = (fc0 & (IEEE80211_FC0_TYPE_MASK |
++		    IEEE80211_FC0_SUBTYPE_QOS)) == (IEEE80211_FC0_TYPE_DATA |
++		    IEEE80211_FC0_SUBTYPE_QOS) ? 2 : 0;
 +		MGETHDR(m, M_DONTWAIT, MT_DATA);
-+		if (m != NULL && flen > MHLEN) {
-+			MCLGET(m, M_DONTWAIT);
++		if (m != NULL && align + flen > MHLEN) {
++			if (align + flen <= MCLBYTES)
++				MCLGET(m, M_DONTWAIT);
++			else {
++				/* A-MSDU, up to 3839 bytes */
++				MEXTMALLOC(m, align + flen, M_NOWAIT);
++				sc->sc_namsdu++;
++			}
 +			if ((m->m_flags & M_EXT) == 0) {
 +				m_freem(m);
 +				m = NULL;
@@ -4108,14 +4314,57 @@ index 000000000..24fe69602
 +			if_statinc(ifp, if_ierrors);
 +			goto next;
 +		}
++		m->m_data += align;
 +		memcpy(mtod(m, void *), b + BNW_RX_FRAMEOFF + pad +
 +		    BNW_PLCP_LEN, flen);
 +		m->m_len = m->m_pkthdr.len = flen - IEEE80211_CRC_LEN;
-+		m_set_rcvif(m, ifp);
++		ic = bnw_rx_ic(sc, mtod(m, struct ieee80211_frame_min *));
++		m_set_rcvif(m, ic->ic_ifp);
 +		/* N-PHY: received power of the two chains in dBm */
 +		rssi = MAX((int8_t)b[6], (int8_t)b[7]) + 95;
 +		rssi = MAX(0, MIN(rssi, 127));
 +		sc->sc_nrx++;
++		/* PHY status: 802.11n frame; its PLCP header starts with MCS */
++		if ((b[4] & 3) == 2)
++			sc->sc_nmcsrx[MIN(b[BNW_RX_FRAMEOFF + pad] & 0x7f,
++			    BNW_NMCS * 2)]++;
++		if ((b[4] & 3) == 2) {
++			/* HT-SIG: 40 MHz; STBC, LDPC, short guard interval */
++			const uint8_t *sig = b + BNW_RX_FRAMEOFF + pad;
++
++			sc->sc_nrxform[0] += (sig[3] & 0x80) != 0;
++			sc->sc_nrxform[1] += (sig[3] & 0x30) != 0;
++			sc->sc_nrxform[2] += (sig[3] & 0x40) != 0;
++			sc->sc_nrxform[3] += (sig[0] & 0x80) != 0;
++		} else if ((b[4] & 3) == 3)
++			sc->sc_nrxform[4]++;
++		else if ((b[4] & 3) == 0 && (b[4] & 0x80) != 0)
++			sc->sc_nrxform[5]++;
++		if (ic == &sc->sc_ic && (b[4] & 3) < 2 &&
++		    ic->ic_opmode == IEEE80211_M_STA &&
++		    (fc0 & IEEE80211_FC0_TYPE_MASK) ==
++		    IEEE80211_FC0_TYPE_DATA &&
++		    IEEE80211_ADDR_EQ(mtod(m,
++		    struct ieee80211_frame_min *)->i_addr1, ic->ic_myaddr)) {
++			const int c = bnw_plcp_code(b[4] & 3,
++			    b[BNW_RX_FRAMEOFF + pad]);
++
++			sc->sc_nstarx[b[4] & 3][c]++;
++			if (mtod(m, struct ieee80211_frame_min *)->i_fc[1] &
++			    IEEE80211_FC1_RETRY)
++				sc->sc_nstaretry[b[4] & 3][c]++;
++		}
++		if (ic == &sc->sc_ic && ic->ic_opmode == IEEE80211_M_STA &&
++		    IEEE80211_ADDR_EQ(mtod(m,
++		    struct ieee80211_frame_min *)->i_addr2,
++		    ic->ic_bss->ni_bssid)) {
++			sc->sc_lastap = time_uptime;
++			if (sc->sc_rxgain == BNW_RXGAIN_NEAR &&
++			    sc->sc_rxn < 1000) {
++				sc->sc_rxsum += rssi - 95;
++				sc->sc_rxn++;
++			}
++		}
 +		ni = ieee80211_find_rxnode(ic,
 +		    mtod(m, struct ieee80211_frame_min *));
 +		/*
@@ -4134,6 +4383,11 @@ index 000000000..24fe69602
 +			m_freem(m);
 +			goto next;
 +		}
++		if (ni->ni_associd != 0) {
++			sc->sc_rxdbm = rssi - 95;
++			sc->sc_rxchain[0] = (int8_t)b[6];
++			sc->sc_rxchain[1] = (int8_t)b[7];
++		}
 +		ieee80211_input(ic, m, ni, rssi, le16dec(b + BNW_RXH_MACTIME));
 +		ieee80211_free_node(ni);
 +next:
@@ -4144,18 +4398,66 @@ index 000000000..24fe69602
 +	    ((sc->sc_rxidx + BNW_NSLOTS - 1) % BNW_NSLOTS) * 16);
 +}
 +
++/* One ring for both interfaces; each goes first in turn. */
++static void
++bnw_start_both(struct bnw_softc *sc)
++{
++	const bool apfirst = sc->sc_apon && (sc->sc_ntx & 1) != 0;
++
++	if (apfirst)
++		bnw_start(&sc->sc_apif);
++	bnw_start(&sc->sc_if);
++	if (sc->sc_apon && !apfirst)
++		bnw_start(&sc->sc_apif);
++}
++
 +static void
 +bnw_txeof(struct bnw_softc *sc)
 +{
 +	struct ifnet *ifp = &sc->sc_if;
-+	uint32_t v0;
-+	int slot, done = 0;
++	uint32_t v0, v1, w0 = 0, w1;
++	uint64_t bitmap;
++	int slot, i, done = 0;
 +
 +	while ((v0 = bnw_reg_read4(sc, D11_XMITSTAT0)) & 1) {
-+		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
-+		if (v0 & 0x60)		/* intermediate, or for an A-MPDU */
-+			continue;
++		v1 = bnw_reg_read4(sc, D11_XMITSTAT1);
 +		slot = (v0 >> 16) & 0xfff;
++		if (v0 & 0x60) {
++			/*
++			 * For an A-MPDU, under the cookie of its first frame.
++			 * If a Block Ack came, a second status follows with
++			 * the rest of its bitmap.
++			 */
++			if ((v0 & 0x40) == 0 ||
++			    ((v0 >> 16) & 0xf000) != BNW_TX_COOKIE ||
++			    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot] ||
++			    sc->sc_txagg[slot] == 0)
++				continue;
++			bitmap = 0;
++			if (v0 & 2) {
++				for (i = 0; i < 20; i++) {
++					w0 = bnw_reg_read4(sc, D11_XMITSTAT0);
++					if (w0 & 1)
++						break;
++					DELAY(1);
++				}
++				if (w0 & 1) {
++					w1 = bnw_reg_read4(sc, D11_XMITSTAT1);
++					bitmap = (uint64_t)w1 << 32 |
++					    (w0 & 0xffffff00) |
++					    (w0 & 0x1e) << 3 |
++					    (v0 >> 12 & 0xf);
++				} else {
++					sc->sc_bs.nostat++;
++					bitmap = v0 >> 12 & 0xf;
++				}
++			} else if (v0 & 0x1c)
++				sc->sc_bs.supr++;
++			bnw_ba_txdone(sc, slot, (v0 & 2) != 0,
++			    (v1 & 0xffff) >> IEEE80211_SEQ_SEQ_SHIFT, bitmap);
++			done = 1;
++			continue;
++		}
 +		if (((v0 >> 16) & 0xf000) == BNW_MC_COOKIE) {
 +			if (slot < BNW_NSLOTS && sc->sc_mcbusy[slot]) {
 +				sc->sc_mcbusy[slot] = false;
@@ -4165,35 +4467,45 @@ index 000000000..24fe69602
 +			continue;
 +		}
 +		if (((v0 >> 16) & 0xf000) != BNW_TX_COOKIE ||
-+		    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot])
++		    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot] ||
++		    sc->sc_txagg[slot] != 0)
 +			continue;
 +		sc->sc_txbusy[slot] = false;
++		struct ifnet *oifp = ifp;	/* bnw0 or bnw1 */
 +		if (sc->sc_txni[slot] != NULL) {
++			oifp = sc->sc_txni[slot]->ni_ic->ic_ifp;
 +			if (sc->sc_txrc[slot]) {
 +				struct bnw_node *bn =
 +				    (struct bnw_node *)sc->sc_txni[slot];
 +
 +				/* bits 12-15: number of transmissions */
 +				bn->bn_amn.amn_txcnt++;
++				if (sc->sc_txmcs[slot] >= 0)
++					bn->bn_htcnt[sc->sc_txmcs[slot]]++;
 +				if (!(v0 & 2) || ((v0 >> 12) & 0xf) > 1)
 +					bn->bn_amn.amn_retrycnt++;
++				else if (sc->sc_txmcs[slot] >= 0) {
++					sc->sc_nmcsok[sc->sc_txmcs[slot]]++;
++					bn->bn_htok[sc->sc_txmcs[slot]]++;
++				}
 +			}
 +			ieee80211_free_node(sc->sc_txni[slot]);
 +			sc->sc_txni[slot] = NULL;
 +		}
 +		if ((v0 & 2) || sc->sc_txnoack[slot]) {
-+			if_statinc(ifp, if_opackets);
++			if_statinc(oifp, if_opackets);
 +			if (v0 & 2)
 +				sc->sc_ntxack++;
 +		} else
-+			if_statinc(ifp, if_oerrors);
++			if_statinc(oifp, if_oerrors);
 +		sc->sc_txused--;
 +		done = 1;
 +	}
 +	if (done) {
 +		sc->sc_tx_timer = sc->sc_txused ? 5 : 0;
 +		ifp->if_flags &= ~IFF_OACTIVE;
-+		bnw_start(ifp);
++		sc->sc_apif.if_flags &= ~IFF_OACTIVE;
++		bnw_start_both(sc);
 +	}
 +}
 +
@@ -4219,6 +4531,9 @@ index 000000000..24fe69602
 +		/* a PS-Poll puts the frame it releases on the send queue */
 +		if (!IFQ_IS_EMPTY(&sc->sc_if.if_snd))
 +			bnw_start(&sc->sc_if);
++		if (sc->sc_apon && !IFQ_IS_EMPTY(&sc->sc_apif.if_snd))
++			bnw_start(&sc->sc_apif);
++		bnw_ba_run(sc);		/* a station may have woken up */
 +		if (sc->sc_beacon_dirty)
 +			bnw_beacon_upload(sc);
 +		bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
@@ -4259,6 +4574,102 @@ index 000000000..24fe69602
 + * Until an interrupt has been seen, poll every tick; afterwards this
 + * only catches a lost one.
 + */
++/*
++ * The chip does not tell when the access point is gone (switched off, out of
++ * range, or it has forgotten us), and without this the station would stay
++ * associated with nothing for ever.  Twice a second: ask it after 5 s
++ * without any frame, give up after 9 s.
++ */
++#define	BNW_AP_ASK	5
++#define	BNW_AP_GONE	9
++
++static void
++bnw_ap_check(struct bnw_softc *sc)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	time_t quiet;
++
++	if (ic->ic_opmode != IEEE80211_M_STA ||
++	    ic->ic_state != IEEE80211_S_RUN ||
++	    (ic->ic_flags & IEEE80211_F_SCAN) != 0)
++		return;
++	quiet = time_uptime - sc->sc_lastap;
++	if (quiet < BNW_AP_ASK)
++		return;
++	/*
++	 * Do not leave the counting to net80211: beacons of other networks
++	 * set its count back as well.
++	 */
++	if (quiet < BNW_AP_GONE)
++		ic->ic_bmiss_count = 0;			/* probe request */
++	else {
++		sc->sc_naplost++;
++		printf("%s: no frame from the access point for %d s\n",
++		    device_xname(sc->sc_dev), (int)quiet);
++		sc->sc_lastap = time_uptime;
++		ic->ic_bmiss_count = ic->ic_bmiss_max;	/* scan */
++	}
++	ieee80211_beacon_miss(ic);
++}
++
++static void
++bnw_rxgain_use(struct bnw_softc *sc, int set)
++{
++
++	sc->sc_rxsum = sc->sc_rxn = sc->sc_rxlook = 0;
++	if (sc->sc_rxgain != set && bnw_phy_rxgain(sc->sc_phy, set) == 0)
++		sc->sc_rxgain = set;
++}
++
++/*
++ * Once a second: the set of receive gains for the access point that we are
++ * a station of.  With the far set the signal is not known, so go back to the
++ * other one for a moment from time to time.
++ */
++static void
++bnw_rxgain_auto(struct bnw_softc *sc)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	int dbm;
++	bool far;
++
++	if (sc->sc_rxmanual)
++		return;
++	if (ic->ic_opmode != IEEE80211_M_STA ||
++	    ic->ic_state != IEEE80211_S_RUN) {
++		/* stations of our own access point are near; scan with it too */
++		sc->sc_rxfar = false;
++		sc->sc_rxwait = 0;
++		bnw_rxgain_use(sc, BNW_RXGAIN_NEAR);
++		return;
++	}
++	if (sc->sc_rxgain != BNW_RXGAIN_NEAR) {
++		if (sc->sc_rxwait > 0)
++			sc->sc_rxwait--;
++		else
++			bnw_rxgain_use(sc, BNW_RXGAIN_NEAR);
++		return;
++	}
++	sc->sc_rxlook++;
++	if (sc->sc_rxn >= BNW_RXGAIN_FRAMES) {
++		dbm = sc->sc_rxsum / sc->sc_rxn;
++		far = dbm < (sc->sc_rxfar ? BNW_RXGAIN_STRONG :
++		    BNW_RXGAIN_WEAK);
++	} else if (sc->sc_rxlook >= BNW_RXGAIN_DEAF) {
++		dbm = 0;
++		far = true;
++	} else
++		return;
++	if (far != sc->sc_rxfar) {
++		sc->sc_rxfar = far;
++		printf("%s: receive gains for a %s access point (%d dBm)\n",
++		    device_xname(sc->sc_dev), far ? "far" : "near", dbm);
++	}
++	if (far)
++		sc->sc_rxwait = BNW_RXGAIN_AGAIN;
++	bnw_rxgain_use(sc, far ? BNW_RXGAIN_FAR : BNW_RXGAIN_NEAR);
++}
++
 +static void
 +bnw_tick(void *arg)
 +{
@@ -4276,6 +4687,11 @@ index 000000000..24fe69602
 +		else
 +			ieee80211_iterate_nodes(&sc->sc_ic.ic_sta,
 +			    bnw_amrr_node, sc);
++		if (sc->sc_apon)
++			ieee80211_iterate_nodes(&sc->sc_apic.ic_sta,
++			    bnw_amrr_node, sc);
++		bnw_ap_check(sc);
++		bnw_rxgain_auto(sc);
 +		splx(s);
 +	}
 +	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
@@ -4369,20 +4785,169 @@ index 000000000..24fe69602
 +	}
 +}
 +
++/*
++ * hw.bnw0.txant: chains that send data frames.  Both with the same signal
++ * worked best in tests; cyclic delay diversity (CDD), which Broadcom's
++ * driver uses with two chains, was the worst here.
++ */
++#define	BNW_TXANT_0		1
++#define	BNW_TXANT_1		2
++#define	BNW_TXANT_BOTH		3
++#define	BNW_TXANT_CDD		4
++
++static uint16_t
++bnw_txant_phyctl(const struct bnw_softc *sc)
++{
++	return MIN(sc->sc_txant, BNW_TXANT_BOTH) << 6;
++}
++
++/* transmission mode for PHY TX control word 1, not for CCK */
++static uint16_t
++bnw_txant_ctl1(const struct bnw_softc *sc)
++{
++	return sc->sc_txant == BNW_TXANT_CDD ? 0x0008 : 0;
++}
++
++/* hw.bnw0.httest: to find why stations do not use what we send at an MCS */
++#define	BNW_HTTEST_LEGACY	1	/* 24 Mb/s 11g to 802.11n stations */
++#define	BNW_HTTEST_SWCRYPT	2	/* and encrypt for them in software */
++
++/* 802.11n at 20 MHz with the long guard interval, one stream */
++static const struct bnw_mcs {
++	uint16_t	ctl1;		/* as bnw_phy_ctl1() */
++	uint16_t	ndbps;		/* data bits in a symbol of 4 us */
++	uint8_t		ref;		/* 11g rate that decides the ACK rate */
++} bnw_mcs[BNW_NMCS] = {
++	{ 0x0002,			 26, 12 },	/* 1/2 BPSK */
++	{ 0x0002 | 0x0800,		 52, 24 },	/* 1/2 QPSK */
++	{ 0x0002 | 0x0200 | 0x0800,	 78, 36 },	/* 3/4 QPSK */
++	{ 0x0002 | 0x1000,		104, 48 },	/* 1/2 QAM16 */
++	{ 0x0002 | 0x0200 | 0x1000,	156, 72 },	/* 3/4 QAM16 */
++	{ 0x0002 | 0x0100 | 0x1800,	208, 96 },	/* 2/3 QAM64 */
++	{ 0x0002 | 0x0200 | 0x1800,	234, 108 },	/* 3/4 QAM64 */
++	{ 0x0002 | 0x0400 | 0x1800,	260, 108 },	/* 5/6 QAM64 */
++};
++
++/* brcmsmac brcms_c_compute_mimo_plcp(); octets with the FCS */
++static void
++bnw_plcp_ht(uint8_t *p, int octets, int mcs)
++{
++	memset(p, 0, BNW_PLCP_LEN);
++	p[0] = mcs;
++	le16enc(p + 1, octets);
++	p[3] = 0x07;		/* smoothing, not sounding, reserved bit */
++}
++
++/*
++ * brcmsmac brcms_c_calc_lsig_len(): the length that the 11g part of a
++ * mixed mode header announces, so that older stations wait long enough.
++ */
++static int
++bnw_lsig_len(int octets, int mcs)
++{
++	int nsym = howmany(16 + 8 * octets + 6, bnw_mcs[mcs].ndbps);
++
++	/* two symbols of HT-SIG, one HT-STF and one HT-LTF */
++	return 3 * (nsym + 4) - 3;
++}
++
++/*
++ * Do we send 802.11n frames to it?  To an access point we do not (yet), only
++ * receive them.
++ */
++static bool
++bnw_ht_tx(const struct ieee80211_node *ni)
++{
++	return (ni->ni_flags & IEEE80211_NODE_HT) != 0 &&
++	    ni->ni_ic->ic_opmode == IEEE80211_M_HOSTAP;
++}
++
++/*
++ * Rate control for 802.11n stations.  AMRR goes down when a third of the
++ * frames need a retry; in busy air that happens at every rate, and slow
++ * frames are hit most.  So compare what the rates would deliver: every 16th
++ * frame tries the rate above or below, and once a second the rate with the
++ * best product of speed and success wins.
++ */
++static int
++bnw_ht_next(struct bnw_node *bn)
++{
++	const u_int n = ++bn->bn_htseq;
++
++	if ((n & 31) == 8 && bn->bn_mcs < bn->bn_maxmcs)
++		return bn->bn_mcs + 1;
++	if ((n & 31) == 24 && bn->bn_mcs > 0)
++		return bn->bn_mcs - 1;
++	return bn->bn_mcs;
++}
++
++/* Expected speed: a 1500 byte frame plus 150 us for gaps, preamble, ACK. */
++static u_int
++bnw_ht_speed(const struct bnw_node *bn, int mcs)
++{
++
++	return bn->bn_htprob[mcs] * 1000 /
++	    (150 + 12000 * 4 / bnw_mcs[mcs].ndbps);
++}
++
++static void
++bnw_ht_choose(struct bnw_node *bn)
++{
++	const int old = bn->bn_mcs;
++	int i, best = old;
++	u_int p;
++
++	for (i = 0; i <= bn->bn_maxmcs; i++) {
++		if (bn->bn_htcnt[i] < 4)
++			continue;
++		p = MAX(1, bn->bn_htok[i] * 256 / bn->bn_htcnt[i]);
++		bn->bn_htprob[i] = bn->bn_htprob[i] == 0 ? p :
++		    MAX(1, (bn->bn_htprob[i] * 3 + p) / 4);
++		bn->bn_htcnt[i] = bn->bn_htok[i] = 0;
++	}
++	/* hardly anything gets through: do not compare, go down */
++	if (old > 0 && bn->bn_htprob[old] != 0 && bn->bn_htprob[old] < 26) {
++		bn->bn_mcs = old - 1;
++		return;
++	}
++	/* only to a neighbour, whose share is fresh, and if 1/16 better */
++	for (i = MAX(old - 1, 0); i <= MIN(old + 1, bn->bn_maxmcs); i++) {
++		if (i != old && bn->bn_htprob[i] >= 26 &&
++		    bnw_ht_speed(bn, i) > bnw_ht_speed(bn, best) +
++		    (best == old ? bnw_ht_speed(bn, old) / 16 : 0))
++			best = i;
++	}
++	bn->bn_mcs = best;
++}
++
++static void
++bnw_tx_desc(uint8_t *kva, bus_addr_t pa, int slot, int len)
++{
++	uint32_t *d = (uint32_t *)kva + slot * 4, ctl0;
++
++	ctl0 = DMA64_CTL0_FRAMESTART | DMA64_CTL0_FRAMEEND | DMA64_CTL0_IRQ;
++	if (slot == BNW_NSLOTS - 1)
++		ctl0 |= DMA64_CTL0_TABLEEND;
++	d[0] = htole32(ctl0);
++	d[1] = htole32(BNW_TXH_LEN + len);
++	d[2] = htole32(pa + BNW_RINGSIZE + slot * BNW_BUFSIZE);
++	d[3] = htole32(DMA64_ADDRHI_CMT);
++}
++
 +/* Queue one frame; takes the mbuf and the node reference. */
 +static void
 +bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 +    struct ieee80211_key *k)
 +{
-+	struct ieee80211com *ic = &sc->sc_ic;
-+	struct ifnet *ifp = &sc->sc_if;
++	struct ieee80211com *ic = ni != NULL ? ni->ni_ic : &sc->sc_ic;
++	struct ifnet *ifp = ic->ic_ifp;
 +	struct ieee80211_frame *wh;
-+	uint32_t *d, ctl0;
 +	uint8_t *h;
 +	uint32_t macctl;
 +	uint8_t *kva = sc->sc_txkva;
 +	bus_addr_t pa = sc->sc_txseg.ds_addr;
 +	int slot = sc->sc_txidx, len = m->m_pkthdr.len, rate, fb, plen, hl;
++	int mcs = -1;
 +	bool mcast, afterdtim = false;
 +
 +	if (len < (int)sizeof(struct ieee80211_frame_min) ||
@@ -4422,15 +4987,30 @@ index 000000000..24fe69602
 +	mcast = IEEE80211_IS_MULTICAST(wh->i_addr1);
 +
 +	rate = 2;
-+	if (!afterdtim)
++	if (!afterdtim) {
 +		sc->sc_txrc[slot] = false;
++		sc->sc_txmcs[slot] = -1;
++	}
 +	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
 +	    IEEE80211_FC0_TYPE_DATA && !mcast && ni != NULL &&
 +	    ni->ni_rates.rs_nrates > 0) {
 +		if (ic->ic_fixed_rate != -1 &&
 +		    ic->ic_fixed_rate < ni->ni_rates.rs_nrates)
 +			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
-+		else {
++		else if (bnw_ht_tx(ni) && (sc->sc_httest & BNW_HTTEST_LEGACY))
++			rate = 48;
++		else if (bnw_ht_tx(ni)) {
++			struct bnw_node *bn = (struct bnw_node *)ni;
++
++			mcs = sc->sc_htmcs >= 0 ? MIN(sc->sc_htmcs,
++			    bn->bn_maxmcs) : bnw_ht_next(bn);
++			rate = bnw_mcs[mcs].ref;
++			if (!afterdtim) {
++				sc->sc_txrc[slot] = true;
++				sc->sc_txmcs[slot] = mcs;
++				sc->sc_nmcstx[mcs]++;
++			}
++		} else {
 +			rate = ni->ni_rates.rs_rates[ni->ni_txrate];
 +			if (!afterdtim)
 +				sc->sc_txrc[slot] = true;
@@ -4464,27 +5044,43 @@ index 000000000..24fe69602
 +	le32enc(h + 0, macctl);
 +	h[4] = wh->i_fc[0];
 +	h[5] = wh->i_fc[1];
-+	le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
-+	le16enc(h + 10, bnw_phy_ctl1(rate));
-+	le16enc(h + 12, bnw_phy_ctl1(fb));
-+	bnw_plcp(h + 112, plen, rate);
-+	h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
-+	h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
++	if (mcs >= 0) {
++		/* 802.11n, mixed mode */
++		le16enc(h + 8, 2 | bnw_txant_phyctl(sc));
++		le16enc(h + 10, bnw_mcs[mcs].ctl1 | bnw_txant_ctl1(sc));
++		le16enc(h + 62, bnw_lsig_len(plen, mcs));
++		bnw_plcp_ht(h + 112, plen, mcs);
++		h[18] = mcs;
++		/*
++		 * The fallback rate must be an MCS too.  The microcode takes
++		 * the length for the encryption of an 802.11n frame from the
++		 * fallback PLCP header, and reads it as an 802.11n one unless
++		 * the fallback is CCK.  With 11g OFDM there it gets an eighth
++		 * of the length, and stations drop the frame.
++		 */
++		le16enc(h + 12, bnw_mcs[0].ctl1 | bnw_txant_ctl1(sc));
++		h[20] = 0x02;
++		bnw_plcp_ht(h + 54, plen, 0);
++		le16enc(h + 60, bnw_ack_dur(bnw_mcs[0].ref));
++		le16enc(h + 64, bnw_lsig_len(plen, 0));
++	} else {
++		le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) |
++		    bnw_txant_phyctl(sc));
++		le16enc(h + 10, bnw_phy_ctl1(rate) |
++		    (bnw_rate_is_ofdm(rate) ? bnw_txant_ctl1(sc) : 0));
++		bnw_plcp(h + 112, plen, rate);
++		h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
++		le16enc(h + 12, bnw_phy_ctl1(fb) |
++		    (bnw_rate_is_ofdm(fb) ? bnw_txant_ctl1(sc) : 0));
++		h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
++		bnw_plcp(h + 54, plen, fb);
++		memcpy(h + 60, wh->i_dur, 2);
++	}
 +	h[21] = sc->sc_curchan;
 +	memcpy(h + 38, wh->i_addr1, 6);
-+	bnw_plcp(h + 54, plen, fb);
-+	memcpy(h + 60, wh->i_dur, 2);
 +	le16enc(h + 76, (afterdtim ? BNW_MC_COOKIE : BNW_TX_COOKIE) | slot);
 +
-+	d = (uint32_t *)kva + slot * 4;
-+	ctl0 = DMA64_CTL0_FRAMESTART | DMA64_CTL0_FRAMEEND | DMA64_CTL0_IRQ;
-+	if (slot == BNW_NSLOTS - 1)
-+		ctl0 |= DMA64_CTL0_TABLEEND;
-+	d[0] = htole32(ctl0);
-+	d[1] = htole32(BNW_TXH_LEN + len);
-+	d[2] = htole32(pa + BNW_RINGSIZE +
-+	    slot * BNW_BUFSIZE);
-+	d[3] = htole32(DMA64_ADDRHI_CMT);
++	bnw_tx_desc(kva, pa, slot, len);
 +
 +	if (afterdtim) {
 +		if (ni != NULL)
@@ -4501,6 +5097,7 @@ index 000000000..24fe69602
 +	}
 +	sc->sc_txbusy[slot] = true;
 +	sc->sc_txnoack[slot] = mcast;
++	sc->sc_txagg[slot] = 0;
 +	sc->sc_txni[slot] = ni;
 +	if (++sc->sc_txused > sc->sc_txmax)
 +		sc->sc_txmax = sc->sc_txused;
@@ -4508,22 +5105,591 @@ index 000000000..24fe69602
 +	sc->sc_txidx = (slot + 1) % BNW_NSLOTS;
 +	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXINDEX, sc->sc_txidx * 16);
 +	sc->sc_tx_timer = 5;
-+	ifp->if_timer = 1;
++	sc->sc_if.if_timer = 1;
 +}
++
++/*
++ * A-MPDU transmission (hw.bnw0.ampdutx: most frames in one, 0 = off).
++ *
++ * One Block Ack agreement for each station, for best effort (TID 0), which
++ * is nearly all traffic.  Frames wait in ba_txq as they came; within the
++ * window they get their sequence number and CCMP header, and stay in ba_m
++ * until the station has acknowledged them.  An A-MPDU is a run of transmit
++ * slots, marked first, middle and last as in brcmsmac.  The chip sends it
++ * once and reports, for the first slot, the bitmap of the Block Ack; what
++ * is missing goes into the next A-MPDU.  Two of them may be in the ring.
++ */
++#define	BA_MASK(n)	((n) & 0xfff)
++#define	BA_IDX(seq)	((seq) & (BNW_BA_TXWIN - 1))
++
++/*
++ * Empty delimiters after a frame of len octets with the FCS, so that the
++ * next one does not start sooner than the station (or 8 us, as brcmsmac)
++ * allows.  Density in units of the A-MPDU parameters: 1 is 1/4 us.
++ */
++static int
++bnw_ba_ndelim(int len, int mcs, int density)
++{
++	const int min = howmany((1 << (MAX(density, 6) - 1)) *
++	    bnw_mcs[mcs].ndbps, 128);
++
++	len = roundup(len, 4) + 4;
++	return len < min ? howmany(min - len, 4) : 0;
++}
++
++/* longest A-MPDU: what the station takes, and 4 ms on the air */
++static int
++bnw_ba_maxlen(int mcs, int param)
++{
++	return MIN((8192 << (param & IEEE80211_AMPDU_PARAM_MAXLEN)) - 1,
++	    bnw_mcs[mcs].ndbps * 125);
++}
++
++/* SIFS and a Block Ack at the control rate, in microseconds */
++static int
++bnw_ba_dur(int ref)
++{
++	return 10 + (ref >= 48 ? 32 : ref >= 24 ? 44 : 68) + 6;
++}
++
++static bool
++bnw_ba_allowed(struct bnw_softc *sc, struct ieee80211_node *ni)
++{
++	const struct ieee80211_key *k = &ni->ni_ucastkey;
++
++	if (sc->sc_ampdutx == 0 || sc->sc_httest != 0 ||
++	    (ni->ni_flags & (IEEE80211_NODE_HT | IEEE80211_NODE_QOS)) !=
++	    (IEEE80211_NODE_HT | IEEE80211_NODE_QOS) || ni->ni_associd == 0 ||
++	    ni->ni_ic->ic_opmode != IEEE80211_M_HOSTAP)
++		return false;
++	if ((ni->ni_ic->ic_flags & IEEE80211_F_PRIVACY) == 0)
++		return true;
++	return !(k->wk_flags & IEEE80211_KEY_SWCRYPT) &&
++	    k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM &&
++	    k->wk_keyix < BNW_NKEYS && sc->sc_hwkey[k->wk_keyix].hk_algo != 0;
++}
++
++/* the frame with this number needs nothing more */
++static void
++bnw_ba_done(struct bnw_txba *ba, int seq)
++{
++	const int i = BA_IDX(seq);
++
++	if (ba->ba_m[i] != NULL)
++		m_freem(ba->ba_m[i]);
++	ba->ba_m[i] = NULL;
++	ba->ba_st[i] = BNW_BA_DONE;
++	while (ba->ba_start != ba->ba_next &&
++	    ba->ba_st[BA_IDX(ba->ba_start)] == BNW_BA_DONE) {
++		ba->ba_st[BA_IDX(ba->ba_start)] = BNW_BA_FREE;
++		ba->ba_start = BA_MASK(ba->ba_start + 1);
++	}
++}
++
++/*
++ * Forget the agreement.  With requeue the station is still there: frames
++ * that have no sequence number yet go back to the send queue.
++ */
++static void
++bnw_ba_reset(struct bnw_softc *sc, struct bnw_node *bn, bool requeue)
++{
++	struct bnw_txba *ba = &bn->bn_ba;
++	struct mbuf *m;
++	int i;
++
++	if (ba->ba_state == BNW_BA_ON) {
++		TAILQ_REMOVE(&sc->sc_balist, bn, bn_balist);
++		for (i = 0; i < BNW_BA_TXWIN; i++) {
++			if (ba->ba_m[i] != NULL)
++				m_freem(ba->ba_m[i]);
++			ba->ba_m[i] = NULL;
++			ba->ba_st[i] = BNW_BA_FREE;
++		}
++		for (;;) {
++			IF_DEQUEUE(&ba->ba_txq, m);
++			if (m == NULL)
++				break;
++			if (requeue)
++				IF_ENQUEUE(&sc->sc_if.if_snd, m);
++			else
++				m_freem(m);
++		}
++	}
++	ba->ba_state = BNW_BA_OFF;
++	ba->ba_gen++;		/* statuses still to come are not for us */
++	ba->ba_inflight = 0;
++	ba->ba_bar = ba->ba_tim = ba->ba_want = false;
++	ba->ba_wait = 2;
++}
++
++/* Once a second: ask for an agreement, or end one that is not wanted. */
++static void
++bnw_ba_tick(struct bnw_softc *sc, struct bnw_node *bn)
++{
++	struct bnw_txba *ba = &bn->bn_ba;
++	struct ieee80211_node *ni = &bn->bn_ni;
++
++	if (ba->ba_state == BNW_BA_ON) {
++		if (!bnw_ba_allowed(sc, ni)) {
++			bnw_ba_reset(sc, bn, true);
++			ieee80211_send_delba(ni->ni_ic, ni, 0,
++			    IEEE80211_DELBA_REASON_END);
++		}
++		return;
++	}
++	if (ba->ba_wait > 0 && --ba->ba_wait > 0)
++		return;
++	ba->ba_state = BNW_BA_OFF;	/* no answer */
++	if (!ba->ba_want || ba->ba_tries >= 4 || !bnw_ba_allowed(sc, ni) ||
++	    (ni->ni_flags & IEEE80211_NODE_PWR_MGT))
++		return;
++	ba->ba_want = false;
++	ba->ba_tries++;
++	ba->ba_wait = 2;
++	ba->ba_state = BNW_BA_ASKED;
++	sc->sc_bs.asked++;
++	/*
++	 * Until the answer, frames go out one by one from this number on;
++	 * the station passes them up in order either way.
++	 */
++	ieee80211_send_addba_req(ni->ni_ic, ni, ++ba->ba_dialog, 0,
++	    BNW_BA_TXWIN, BA_MASK(ni->ni_txseqs[0]));
++}
++
++static void
++bnw_ba_resp(struct ieee80211_node *ni, int tid, int dialog, int status,
++    int win)
++{
++	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
++	struct bnw_node *bn = (struct bnw_node *)ni;
++	struct bnw_txba *ba = &bn->bn_ba;
++	int s = splnet();
++
++	if (tid == 0 && ba->ba_state == BNW_BA_ASKED &&
++	    dialog == ba->ba_dialog) {
++		if (status != 0) {
++			sc->sc_bs.refused++;
++			ba->ba_state = BNW_BA_OFF;
++		} else {
++			sc->sc_bs.agreed++;
++			ba->ba_state = BNW_BA_ON;
++			ba->ba_tries = 0;
++			ba->ba_win = win > 0 ? MIN(win, BNW_BA_TXWIN) :
++			    BNW_BA_TXWIN;
++			ba->ba_start = ba->ba_next = BA_MASK(ni->ni_txseqs[0]);
++			ba->ba_txq.ifq_maxlen = BNW_BA_TXQLEN;
++			TAILQ_INSERT_TAIL(&sc->sc_balist, bn, bn_balist);
++		}
++	}
++	splx(s);
++}
++
++/* net80211: the station ended it (TID), or is leaving or new (-1) */
++static void
++bnw_ba_stop(struct ieee80211_node *ni, int tid)
++{
++	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
++	int s;
++
++	if (tid > 0)
++		return;
++	s = splnet();
++	bnw_ba_reset(sc, (struct bnw_node *)ni, tid == 0);
++	splx(s);
++}
++
++/* frames in the window have the packet numbers of the old key */
++static void
++bnw_ba_newkey(struct ieee80211_node *ni)
++{
++	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
++	struct bnw_node *bn = (struct bnw_node *)ni;
++	int s = splnet();
++
++	if (bn->bn_ba.ba_state == BNW_BA_ON) {
++		bnw_ba_reset(sc, bn, true);
++		ieee80211_send_delba(ni->ni_ic, ni, 0,
++		    IEEE80211_DELBA_REASON_END);
++	}
++	splx(s);
++}
++
++/* The next sequence number went to a frame that is not in the window. */
++static void
++bnw_ba_skip(struct bnw_txba *ba)
++{
++	const int seq = ba->ba_next;
++
++	ba->ba_next = BA_MASK(seq + 1);
++	bnw_ba_done(ba, seq);
++}
++
++static int
++bnw_ba_used(const struct bnw_txba *ba)
++{
++	return BA_MASK(ba->ba_next - ba->ba_start);
++}
++
++/* Give waiting frames their place in the window. */
++static void
++bnw_ba_fill(struct bnw_softc *sc, struct bnw_node *bn)
++{
++	struct bnw_txba *ba = &bn->bn_ba;
++	struct ieee80211_node *ni = &bn->bn_ni;
++	struct ieee80211com *ic = ni->ni_ic;
++	struct ifnet *ifp = ic->ic_ifp;
++	struct ieee80211_frame *wh;
++	struct mbuf *m;
++	int i;
++
++	while (bnw_ba_used(ba) < ba->ba_win) {
++		IF_DEQUEUE(&ba->ba_txq, m);
++		if (m == NULL)
++			break;
++		bpf_mtap(ifp, m, BPF_D_OUT);
++		m = ieee80211_encap(ic, m, ni);
++		if (m != NULL) {
++			bpf_mtap3(ic->ic_rawbpf, m, BPF_D_OUT);
++			wh = mtod(m, struct ieee80211_frame *);
++			if ((wh->i_fc[1] & IEEE80211_FC1_WEP) &&
++			    ieee80211_crypto_encap(ic, ni, m) == NULL) {
++				m_freem(m);
++				m = NULL;
++			}
++		}
++		if (m != NULL && m->m_pkthdr.len > BNW_BUFSIZE - BNW_TXH_LEN -
++		    IEEE80211_CRC_LEN) {
++			m_freem(m);
++			m = NULL;
++		}
++		if (m == NULL) {
++			if_statinc(ifp, if_oerrors);
++			if (BA_MASK(ni->ni_txseqs[0]) != ba->ba_next) {
++				bnw_ba_skip(ba);
++				ba->ba_bar = true;
++			}
++			continue;
++		}
++		i = BA_IDX(ba->ba_next);
++		ba->ba_m[i] = m;
++		ba->ba_st[i] = BNW_BA_WAIT;
++		ba->ba_try[i] = 0;
++		ba->ba_next = BA_MASK(ba->ba_next + 1);
++	}
++}
++
++/* Tell the station not to wait for frames that we gave up. */
++static void
++bnw_ba_send_bar(struct bnw_softc *sc, struct bnw_node *bn)
++{
++	struct bnw_txba *ba = &bn->bn_ba;
++	struct ieee80211_frame_bar *bar;
++	struct mbuf *m;
++
++	if (sc->sc_txused >= BNW_NSLOTS - 1 || sc->sc_txbusy[sc->sc_txidx])
++		return;
++	MGETHDR(m, M_DONTWAIT, MT_DATA);
++	if (m == NULL)
++		return;
++	bar = mtod(m, struct ieee80211_frame_bar *);
++	bar->i_fc[0] = IEEE80211_FC0_VERSION_0 | IEEE80211_FC0_TYPE_CTL |
++	    IEEE80211_FC0_SUBTYPE_BAR;
++	bar->i_fc[1] = IEEE80211_FC1_DIR_NODS;
++	le16enc(bar->i_dur, 10 + 192 + 32 * 8);	/* Block Ack at 1 Mb/s */
++	IEEE80211_ADDR_COPY(bar->i_ra, bn->bn_ni.ni_macaddr);
++	IEEE80211_ADDR_COPY(bar->i_ta, bn->bn_ni.ni_ic->ic_myaddr);
++	le16enc(bar->i_ctl, 0x0004);		/* compressed bitmap, TID 0 */
++	le16enc(bar->i_seq, ba->ba_start << IEEE80211_SEQ_SEQ_SHIFT);
++	m->m_pkthdr.len = m->m_len = sizeof(*bar);
++	ba->ba_bar = false;
++	sc->sc_bs.bar++;
++	ieee80211_ref_node(&bn->bn_ni);
++	bnw_tx(sc, m, &bn->bn_ni, NULL);
++}
++
++/* Copy one frame of an A-MPDU to a transmit slot. */
++static void
++bnw_ba_slot(struct bnw_softc *sc, struct bnw_node *bn, int slot, int seq,
++    int mcs, int mark, int ndelim, int total)
++{
++	struct bnw_txba *ba = &bn->bn_ba;
++	struct ieee80211com *ic = bn->bn_ni.ni_ic;
++	const struct ieee80211_key *k = &bn->bn_ni.ni_ucastkey;
++	struct mbuf *m = ba->ba_m[BA_IDX(seq)];
++	const int len = m->m_pkthdr.len;
++	uint8_t *h = BNW_BUF(sc->sc_txkva, slot);
++	struct ieee80211_frame *wh =
++	    (struct ieee80211_frame *)(h + BNW_TXH_LEN);
++	const bool first = total != 0;
++	int plen = len + IEEE80211_CRC_LEN, hl;
++	uint32_t macctl;
++
++	m_copydata(m, 0, len, wh);
++	if (ba->ba_try[BA_IDX(seq)] != 0)
++		wh->i_fc[1] |= IEEE80211_FC1_RETRY;
++	le16enc(wh->i_dur, bnw_ba_dur(bnw_mcs[mcs].ref));
++
++	memset(h, 0, BNW_TXH_LEN);
++	macctl = 0x1 /* wants an answer */ | mark |
++	    (first ? 0x8 /* start of MSDU */ : 0);
++	if (wh->i_fc[1] & IEEE80211_FC1_WEP) {
++		hl = ieee80211_hdrspace(ic, wh);
++		macctl |= (uint32_t)k->wk_keyix << 20 | BNW_ALGO_AES << 16;
++		memcpy(h + 22, (uint8_t *)wh + hl, 8);
++		plen += IEEE80211_WEP_MICLEN;
++	}
++	le32enc(h + 0, macctl);
++	h[4] = wh->i_fc[0];
++	h[5] = wh->i_fc[1];
++	le16enc(h + 8, 2 | bnw_txant_phyctl(sc));
++	le16enc(h + 10, bnw_mcs[mcs].ctl1 | bnw_txant_ctl1(sc));
++	le16enc(h + 12, bnw_mcs[mcs].ctl1 | bnw_txant_ctl1(sc));
++	h[18] = mcs;
++	h[20] = 0x02;
++	h[21] = sc->sc_curchan;
++	memcpy(h + 38, wh->i_addr1, 6);
++	h[51] = ndelim;
++	/*
++	 * The microcode takes the length of this frame, for its delimiter
++	 * and its encryption, from the fallback PLCP header; the main one
++	 * of the first frame is for the whole A-MPDU.
++	 */
++	bnw_plcp_ht(h + 54, plen, mcs);
++	bnw_plcp_ht(h + 112, first ? total : plen, mcs);
++	if (first)
++		h[115] |= 0x08;		/* aggregation */
++	le16enc(h + 60, bnw_ba_dur(bnw_mcs[mcs].ref));
++	le16enc(h + 62, bnw_lsig_len(first ? total : plen, mcs));
++	le16enc(h + 64, bnw_lsig_len(first ? total : plen, mcs));
++	le16enc(h + 76, BNW_TX_COOKIE | slot);
++
++	bnw_tx_desc(sc->sc_txkva, sc->sc_txseg.ds_addr, slot, len);
++
++	sc->sc_txbusy[slot] = true;
++	sc->sc_txnoack[slot] = false;
++	sc->sc_txrc[slot] = false;
++	sc->sc_txmcs[slot] = mcs;
++	sc->sc_txni[slot] = ieee80211_ref_node(&bn->bn_ni);
++	sc->sc_txagg[slot] = mark == BNW_TXH_AMPDU_LAST ? BNW_AGG_LAST :
++	    BNW_AGG_MORE;
++	sc->sc_txseq[slot] = seq;
++	sc->sc_txgen[slot] = ba->ba_gen;
++	ba->ba_st[BA_IDX(seq)] = BNW_BA_SENT;
++}
++
++/* Build one A-MPDU; false if there is nothing to send now. */
++static bool
++bnw_ba_send(struct bnw_softc *sc, struct bnw_node *bn)
++{
++	struct bnw_txba *ba = &bn->bn_ba;
++	struct ieee80211_node *ni = &bn->bn_ni;
++	uint16_t seqs[BNW_BA_TXMAX];
++	uint8_t nd[BNW_BA_TXMAX];
++	const int density = (ni->ni_ampdu_param &
++	    IEEE80211_AMPDU_PARAM_SPACING) >> 2;
++	int i, l, n, seq, mcs, max, total, pad, maxlen, waiting = 0;
++	bool wep;
++
++	if (ba->ba_inflight >= 2)
++		return false;
++	bnw_ba_fill(sc, bn);
++	if (ba->ba_bar)
++		bnw_ba_send_bar(sc, bn);
++	for (seq = ba->ba_start; seq != ba->ba_next; seq = BA_MASK(seq + 1))
++		if (ba->ba_st[BA_IDX(seq)] == BNW_BA_WAIT)
++			waiting++;
++	/* keep some slots for other frames */
++	max = MIN(MIN(sc->sc_ampdutx, BNW_BA_TXMAX),
++	    BNW_NSLOTS - 5 - sc->sc_txused);
++	for (i = 0; i < max; i++)
++		if (sc->sc_txbusy[(sc->sc_txidx + i) % BNW_NSLOTS])
++			max = i;
++	if (waiting == 0 || max <= 0)
++		return false;
++	/* while one is on its way, wait until the next is worth it */
++	if (ba->ba_inflight > 0 && waiting < (sc->sc_ampdutx + 1) / 2)
++		return false;
++
++	mcs = sc->sc_htmcs >= 0 ? MIN(sc->sc_htmcs, bn->bn_maxmcs) :
++	    bnw_ht_next(bn);
++	maxlen = bnw_ba_maxlen(mcs, ni->ni_ampdu_param);
++	total = pad = n = 0;
++	for (seq = ba->ba_start; seq != ba->ba_next && n < max;
++	    seq = BA_MASK(seq + 1)) {
++		i = BA_IDX(seq);
++		if (ba->ba_st[i] != BNW_BA_WAIT)
++			continue;
++		wep = (mtod(ba->ba_m[i], struct ieee80211_frame *)->i_fc[1] &
++		    IEEE80211_FC1_WEP) != 0;
++		l = ba->ba_m[i]->m_pkthdr.len + IEEE80211_CRC_LEN +
++		    (wep ? IEEE80211_WEP_MICLEN : 0);
++		if (n > 0 && total + pad + 4 + l > maxlen)
++			break;
++		/* no padding or empty delimiters after the last one */
++		total += pad + 4 + l;
++		nd[n] = bnw_ba_ndelim(l, mcs, density);
++		pad = roundup(l, 4) - l + nd[n] * 4;
++		seqs[n++] = seq;
++	}
++	for (i = 0; i < n; i++) {
++		bnw_ba_slot(sc, bn, sc->sc_txidx, seqs[i], mcs,
++		    i == n - 1 ? BNW_TXH_AMPDU_LAST :
++		    i == 0 ? BNW_TXH_AMPDU_FIRST : BNW_TXH_AMPDU_MIDDLE,
++		    i == n - 1 ? 0 : nd[i], i == 0 ? total : 0);
++		sc->sc_txidx = (sc->sc_txidx + 1) % BNW_NSLOTS;
++	}
++	/* the chip must not start before all of it is there */
++	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXINDEX, sc->sc_txidx * 16);
++	sc->sc_txused += n;
++	if (sc->sc_txused > sc->sc_txmax)
++		sc->sc_txmax = sc->sc_txused;
++	sc->sc_ntx += n;
++	sc->sc_nmcstx[mcs] += n;
++	sc->sc_bs.ampdus++;
++	sc->sc_bs.frames += n;
++	ba->ba_inflight++;
++	sc->sc_tx_timer = 5;
++	sc->sc_if.if_timer = 1;
++	return true;
++}
++
++/*
++ * The station sleeps: new frames go to net80211's queue for it; those in
++ * the window stay, but it has to know that there is something.
++ */
++static void
++bnw_ba_sleep(struct bnw_softc *sc, struct bnw_node *bn)
++{
++	struct bnw_txba *ba = &bn->bn_ba;
++	struct ieee80211com *ic = bn->bn_ni.ni_ic;
++	struct mbuf *m;
++
++	for (;;) {
++		IF_DEQUEUE(&ba->ba_txq, m);
++		if (m == NULL)
++			break;
++		ieee80211_pwrsave(ic, &bn->bn_ni, m);
++	}
++	if (!ba->ba_tim && ba->ba_start != ba->ba_next) {
++		ba->ba_tim = true;
++		(*ic->ic_set_tim)(&bn->bn_ni, 1);
++	}
++}
++
++static void
++bnw_ba_run(struct bnw_softc *sc)
++{
++	struct bnw_node *bn;
++
++	TAILQ_FOREACH(bn, &sc->sc_balist, bn_balist) {
++		if (bn->bn_ni.ni_ic != &sc->sc_ic && !sc->sc_apon)
++			continue;	/* bnw1 waits for bnw0 */
++		if (bn->bn_ni.ni_flags & IEEE80211_NODE_PWR_MGT) {
++			bnw_ba_sleep(sc, bn);
++			continue;
++		}
++		bn->bn_ba.ba_tim = false;
++		while (bnw_ba_send(sc, bn))
++			continue;
++	}
++	/* another station first the next time */
++	if ((bn = TAILQ_FIRST(&sc->sc_balist)) != NULL) {
++		TAILQ_REMOVE(&sc->sc_balist, bn, bn_balist);
++		TAILQ_INSERT_TAIL(&sc->sc_balist, bn, bn_balist);
++	}
++}
++
++/*
++ * The chip is done with the A-MPDU that starts at this slot.  Without a
++ * Block Ack (acked false) none of its frames arrived, as far as we know.
++ */
++static void
++bnw_ba_txdone(struct bnw_softc *sc, int slot, bool acked, int ssn,
++    uint64_t bitmap)
++{
++	struct bnw_node *bn = (struct bnw_node *)sc->sc_txni[slot];
++	struct bnw_txba *ba = &bn->bn_ba;
++	const bool ours = ba->ba_state == BNW_BA_ON &&
++	    ba->ba_gen == sc->sc_txgen[slot];
++	const int mcs = sc->sc_txmcs[slot];
++	struct ifnet *ifp = bn->bn_ni.ni_ic->ic_ifp;
++	int n = 0, ok = 0, seq, i;
++	bool last, got;
++
++	do {
++		last = sc->sc_txagg[slot] == BNW_AGG_LAST;
++		seq = sc->sc_txseq[slot];
++		i = BA_IDX(seq);
++		got = acked && BA_MASK(seq - ssn) < 64 &&
++		    (bitmap >> BA_MASK(seq - ssn) & 1) != 0;
++		n++;
++		if (got)
++			ok++;
++		if (ours && ba->ba_st[i] == BNW_BA_SENT) {
++			if (got) {
++				if_statinc(ifp, if_opackets);
++				bnw_ba_done(ba, seq);
++			} else if (++ba->ba_try[i] >= BNW_BA_TXTRIES) {
++				if_statinc(ifp, if_oerrors);
++				sc->sc_bs.lost++;
++				ba->ba_bar = true;
++				bnw_ba_done(ba, seq);
++			} else {
++				sc->sc_bs.again++;
++				ba->ba_st[i] = BNW_BA_WAIT;
++			}
++		}
++		sc->sc_txbusy[slot] = false;
++		sc->sc_txagg[slot] = 0;
++		sc->sc_txused--;
++		if (!last)
++			ieee80211_free_node(sc->sc_txni[slot]);
++		sc->sc_txni[slot] = NULL;
++		slot = (slot + 1) % BNW_NSLOTS;
++	} while (!last);
++
++	if (!acked)
++		sc->sc_bs.noba++;
++	sc->sc_ntxack += ok;
++	sc->sc_nmcsok[mcs] += ok;
++	bn->bn_htcnt[mcs] += n;
++	bn->bn_htok[mcs] += ok;
++	if (ours)
++		ba->ba_inflight--;
++	ieee80211_free_node(&bn->bn_ni);
++}
++/* end of A-MPDU transmission */
 +
 +static void
 +bnw_start(struct ifnet *ifp)
 +{
 +	struct bnw_softc *sc = ifp->if_softc;
-+	struct ieee80211com *ic = &sc->sc_ic;
++	struct ieee80211com *ic = bnw_ifp2ic(sc, ifp);
 +	struct ieee80211_node *ni;
 +	struct ieee80211_frame *wh;
 +	struct ether_header *eh;
 +	struct ieee80211_key *k;
++	struct bnw_txba *ba;
 +	struct mbuf *m;
++	int hl;
 +
 +	if ((ifp->if_flags & (IFF_RUNNING | IFF_OACTIVE)) != IFF_RUNNING)
 +		return;
++	if (ic == &sc->sc_apic && !sc->sc_apon) {
++		/* off the air: nobody would hear it, or on another channel */
++		for (;;) {
++			IF_DEQUEUE(&ic->ic_mgtq, m);
++			if (m == NULL)
++				break;
++			ni = M_GETCTX(m, struct ieee80211_node *);
++			M_CLEARCTX(m);
++			if (ni != NULL)
++				ieee80211_free_node(ni);
++			m_freem(m);
++		}
++		IFQ_PURGE(&ifp->if_snd);
++		return;
++	}
 +	for (;;) {
 +		if (sc->sc_txused >= BNW_NSLOTS - 1 ||
 +		    sc->sc_txbusy[sc->sc_txidx]) {
@@ -4541,8 +5707,10 @@ index 000000000..24fe69602
 +			IFQ_DEQUEUE(&ifp->if_snd, m);
 +			if (m == NULL)
 +				break;
-+			if (m->m_len < (int)sizeof(*eh) &&
-+			    (m = m_pullup(m, sizeof(*eh))) == NULL) {
++			/* ieee80211_classify() reads the IP header too */
++			hl = MIN(m->m_pkthdr.len,
++			    (int)(sizeof(*eh) + sizeof(struct ip)));
++			if (m->m_len < hl && (m = m_pullup(m, hl)) == NULL) {
 +				if_statinc(ifp, if_oerrors);
 +				continue;
 +			}
@@ -4565,8 +5733,36 @@ index 000000000..24fe69602
 +				if_statinc(ifp, if_oerrors);
 +				continue;
 +			}
++			ba = NULL;
++			if (ni != ic->ic_bss &&
++			    M_WME_GETAC(m) == WME_AC_BE &&
++			    (ni->ni_flags & IEEE80211_NODE_QOS) &&
++			    mtod(m, struct ether_header *)->ether_type !=
++			    htons(ETHERTYPE_PAE))
++				ba = &((struct bnw_node *)ni)->bn_ba;
++			if (ba != NULL && ba->ba_state == BNW_BA_ON) {
++				if ((ni->ni_flags & IEEE80211_NODE_PWR_MGT) ==
++				    0 || bnw_ba_used(ba) >= ba->ba_win) {
++					if (IF_QFULL(&ba->ba_txq)) {
++						sc->sc_bs.qdrop++;
++						if_statinc(ifp, if_oerrors);
++						m_freem(m);
++					} else
++						IF_ENQUEUE(&ba->ba_txq, m);
++					ieee80211_free_node(ni);
++					continue;
++				}
++				/*
++				 * The answer to a PS-Poll: send it alone, and
++				 * only leave its number out of the window.
++				 */
++			} else if (ba != NULL)
++				ba->ba_want = true;
 +			bpf_mtap(ifp, m, BPF_D_OUT);
 +			m = ieee80211_encap(ic, m, ni);
++			if (ba != NULL && ba->ba_state == BNW_BA_ON &&
++			    BA_MASK(ni->ni_txseqs[0]) != ba->ba_next)
++				bnw_ba_skip(ba);
 +			if (m == NULL) {
 +				ieee80211_free_node(ni);
 +				if_statinc(ifp, if_oerrors);
@@ -4584,20 +5780,38 @@ index 000000000..24fe69602
 +			if_statinc(ifp, if_oerrors);
 +			continue;
 +		}
++		if (k != NULL && (sc->sc_httest & BNW_HTTEST_SWCRYPT) &&
++		    ni != NULL && (ni->ni_flags & IEEE80211_NODE_HT) &&
++		    k == &ni->ni_ucastkey &&
++		    !(k->wk_flags & IEEE80211_KEY_SWCRYPT) &&
++		    k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM) {
++			if (!ieee80211_ccmp_swencrypt(ic, k, m)) {
++				m_freem(m);
++				ieee80211_free_node(ni);
++				if_statinc(ifp, if_oerrors);
++				continue;
++			}
++			k = NULL;	/* nothing left for the chip */
++		}
 +		bnw_tx(sc, m, ni, k);
 +	}
++	bnw_ba_run(sc);
 +}
 +
 +static void
 +bnw_txflush(struct bnw_softc *sc)
 +{
++	struct bnw_node *bn;
 +	int i;
 +
++	while ((bn = TAILQ_FIRST(&sc->sc_balist)) != NULL)
++		bnw_ba_reset(sc, bn, false);
 +	for (i = 0; i < BNW_NSLOTS; i++) {
 +		if (sc->sc_txni[i] != NULL)
 +			ieee80211_free_node(sc->sc_txni[i]);
 +		sc->sc_txni[i] = NULL;
 +		sc->sc_txbusy[i] = false;
++		sc->sc_txagg[i] = 0;
 +		sc->sc_mcbusy[i] = false;
 +	}
 +	sc->sc_txused = sc->sc_mcused = 0;
@@ -4610,6 +5824,13 @@ index 000000000..24fe69602
 +	struct bnw_softc *sc = ifp->if_softc;
 +
 +	ifp->if_timer = 0;
++	if (ifp == &sc->sc_apif) {
++		if (ifp->if_flags & IFF_RUNNING) {
++			ieee80211_watchdog(&sc->sc_apic);
++			ifp->if_timer = 1;
++		}
++		return;
++	}
 +	if (!sc->sc_running)
 +		return;
 +	if (sc->sc_tx_timer > 0 && --sc->sc_tx_timer == 0) {
@@ -4618,8 +5839,13 @@ index 000000000..24fe69602
 +		    bnw_reg_read4(sc, D11_DMA_TX + DMA64_TXSTATUS),
 +		    bnw_reg_read4(sc, D11_IRQ_REASON));
 +		if_statinc(ifp, if_oerrors);
++		if (!TAILQ_EMPTY(&sc->sc_balist)) {
++			aprint_error_dev(sc->sc_dev, "A-MPDUs off\n");
++			sc->sc_ampdutx = 0;
++		}
 +		bnw_txflush(sc);
 +		ifp->if_flags &= ~IFF_OACTIVE;
++		sc->sc_apif.if_flags &= ~IFF_OACTIVE;
 +	}
 +	ieee80211_watchdog(&sc->sc_ic);
 +	ifp->if_timer = 1;
@@ -4633,6 +5859,12 @@ index 000000000..24fe69602
 +	struct ieee80211com *ic = &sc->sc_ic;
 +
 +	bnw_stop(ifp, 0);
++	if (ic->ic_opmode != IEEE80211_M_STA &&
++	    (sc->sc_apif.if_flags & IFF_RUNNING) != 0) {
++		aprint_error_dev(sc->sc_dev, "not a station any more: %s "
++		    "stops\n", sc->sc_apif.if_xname);
++		bnw_ap_stop(&sc->sc_apif, 1);
++	}
 +
 +	IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(ifp->if_sadl));
 +	bnw_dma_start(sc);
@@ -4646,6 +5878,17 @@ index 000000000..24fe69602
 +		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
 +	bnw_phy_mac_enable(sc->sc_phy);
 +	sc->sc_running = true;
++	if (!sc->sc_rxgain_done) {
++		/* the PHY is set up once, at the start; this stays after it */
++		sc->sc_rxgain_done = true;
++		if (bnw_phy_rxgain(sc->sc_phy, BNW_RXGAIN_VENDOR) == 0) {
++			sc->sc_rxgain = BNW_RXGAIN_VENDOR;
++			sc->sc_rxmanual = true;
++		}
++		if (bnw_phy_txset(sc->sc_phy,
++		    BNW_TXSET_TAIL | BNW_TXSET_CCK1) == 0)
++			sc->sc_txset = BNW_TXSET_TAIL | BNW_TXSET_CCK1;
++	}
 +	bnw_set_chan(sc, ic->ic_curchan);
 +	bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
 +
@@ -4674,6 +5917,7 @@ index 000000000..24fe69602
 +	ifp->if_timer = 0;
 +	if (!sc->sc_running)
 +		return;
++	bnw_ap_off(sc);
 +	sc->sc_running = false;
 +	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
 +	bnw_phy_mac_suspend(sc->sc_phy);
@@ -4688,11 +5932,12 @@ index 000000000..24fe69602
 +static void
 +bnw_beacon_upload(struct bnw_softc *sc)
 +{
-+	struct ieee80211com *ic = &sc->sc_ic;
++	struct ieee80211com *ic = sc->sc_bcnic;
 +	uint8_t buf[0x200];
 +	int len;
 +
-+	if (sc->sc_beacon == NULL || !sc->sc_running)
++	if (sc->sc_beacon == NULL || !sc->sc_running ||
++	    (ic == &sc->sc_apic && !sc->sc_apon))
 +		return;
 +	ieee80211_beacon_update(ic, ic->ic_bss, &sc->sc_bo, sc->sc_beacon, 0);
 +	len = MIN(sc->sc_beacon->m_pkthdr.len, (int)sizeof(buf) - 6);
@@ -4724,7 +5969,11 @@ index 000000000..24fe69602
 +	struct bnw_softc *sc = ic->ic_ifp->if_softc;
 +	int i;
 +
-+	if (k >= &ic->ic_nw_keys[0] &&
++	/*
++	 * The chip decrypts group frames of our access point with slots
++	 * 0-3.  bnw1 only sends with its group keys: any other slot does.
++	 */
++	if (ic == &sc->sc_ic && k >= &ic->ic_nw_keys[0] &&
 +	    k < &ic->ic_nw_keys[IEEE80211_WEP_NKID])
 +		i = k - ic->ic_nw_keys;
 +	else {
@@ -4811,6 +6060,16 @@ index 000000000..24fe69602
 +	if (ni->ni_rates.rs_nrates == 0 ||
 +	    bn->bn_amn.amn_success_threshold == 0)
 +		return;
++	if (bnw_ht_tx(ni)) {
++		bnw_ba_tick(sc, bn);
++		old = bn->bn_mcs;
++		bnw_ht_choose(bn);
++		if (bn->bn_mcs != old && (sc->sc_if.if_flags & IFF_DEBUG))
++			printf("%s: %s MCS %d -> %d\n",
++			    device_xname(sc->sc_dev),
++			    ether_sprintf(ni->ni_macaddr), old, bn->bn_mcs);
++		return;
++	}
 +	ieee80211_amrr_choose(&sc->sc_amrr, ni, &bn->bn_amn);
 +	if (ni->ni_txrate != old && (sc->sc_if.if_flags & IFF_DEBUG))
 +		printf("%s: %s rate %d -> %d (x 500 kb/s)\n",
@@ -4824,9 +6083,22 @@ index 000000000..24fe69602
 +bnw_newassoc(struct ieee80211_node *ni, int isnew)
 +{
 +	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
++	struct bnw_node *bn = (struct bnw_node *)ni;
 +	int i;
 +
-+	ieee80211_amrr_node_init(&sc->sc_amrr, &((struct bnw_node *)ni)->bn_amn);
++	ieee80211_amrr_node_init(&sc->sc_amrr, &bn->bn_amn);
++	if (ni->ni_flags & IEEE80211_NODE_HT) {
++		/* MCS 0 to 7 without gaps; start at MCS 3, 26 Mb/s */
++		for (i = 0; i < BNW_NMCS - 1 &&
++		    (ni->ni_rxmcs[0] & (2 << i)) != 0; i++)
++			continue;
++		bn->bn_ba.ba_tries = 0;
++		bn->bn_maxmcs = i;
++		bn->bn_mcs = MIN(3, i);
++		memset(bn->bn_htcnt, 0, sizeof(bn->bn_htcnt));
++		memset(bn->bn_htok, 0, sizeof(bn->bn_htok));
++		memset(bn->bn_htprob, 0, sizeof(bn->bn_htprob));
++	}
 +
 +	for (i = ni->ni_rates.rs_nrates - 1; i > 0 &&
 +	    (ni->ni_rates.rs_rates[i] & IEEE80211_RATE_VAL) > 48; i--)
@@ -4840,6 +6112,21 @@ index 000000000..24fe69602
 +		    (ni->ni_rates.rs_rates[ni->ni_txrate] &
 +		    IEEE80211_RATE_VAL) / 2,
 +		    (ni->ni_rates.rs_rates[ni->ni_txrate] & 1) * 5);
++	if (ni->ni_flags & IEEE80211_NODE_HT)
++		printf("%s: 802.11n, up to MCS %d, start MCS %d, "
++		    "capabilities 0x%04x, A-MPDU 0x%02x\n",
++		    ni->ni_ic->ic_ifp->if_xname, bn->bn_maxmcs, bn->bn_mcs,
++		    ni->ni_htcaps, ni->ni_ampdu_param);
++}
++
++/*
++ * WMM parameters are only for the stations: this driver sends everything
++ * through one FIFO, which keeps the parameters of the initial values.
++ */
++static int
++bnw_wme_update(struct ieee80211com *ic)
++{
++	return 0;
 +}
 +
 +static void
@@ -4849,7 +6136,48 @@ index 000000000..24fe69602
 +
 +	if (sc->sc_running)
 +		bnw_phy_set_slot(sc->sc_phy,
-+		    (sc->sc_ic.ic_flags & IEEE80211_F_SHSLOT) != 0);
++		    (sc->sc_ic.ic_flags & IEEE80211_F_SHSLOT) != 0 &&
++		    (!sc->sc_apon ||
++		    (sc->sc_apic.ic_flags & IEEE80211_F_SHSLOT) != 0));
++}
++
++/*
++ * The rates we say we understand when we join a network.  Some access
++ * points stay at a rate that does not get through to us; without the high
++ * rates in the association request they cannot.  11 stands for 802.11b
++ * only: without 6 and 9 Mb/s, which are OFDM.
++ */
++static void
++bnw_sta_rates(struct bnw_softc *sc)
++{
++	struct ieee80211com *ic = &sc->sc_ic;
++	const struct ieee80211_rateset *all = &ieee80211_std_rateset_11g;
++	struct ieee80211_rateset *rs = &ic->ic_sup_rates[IEEE80211_MODE_11G];
++	const int max = ic->ic_opmode == IEEE80211_M_STA ? sc->sc_starate : 0;
++	int i, n = 0, r;
++
++	for (i = 0; i < all->rs_nrates; i++) {
++		r = all->rs_rates[i] & IEEE80211_RATE_VAL;
++		if (max == 0 || (r <= max * 2 &&
++		    (max != 11 || (r != 12 && r != 18))))
++			rs->rs_rates[n++] = all->rs_rates[i];
++	}
++	rs->rs_nrates = n;
++	/* a limit is for the old rates only, so without 802.11n */
++	if (ic->ic_opmode == IEEE80211_M_STA) {
++		if (max == 0 && (sc->sc_apic.ic_flags_ext & IEEE80211_FEXT_HT))
++			ic->ic_flags_ext |= IEEE80211_FEXT_HT;
++		else
++			ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
++		ic->ic_htcaps = sc->sc_stacap & BNW_STACAP_HT;
++		ic->ic_sup_mcs[1] =
++		    (sc->sc_stacap & BNW_STACAP_2STREAMS) ? 0xff : 0;
++		if (sc->sc_stacap & BNW_STACAP_LONGPRE) {
++			ic->ic_caps &= ~IEEE80211_C_SHPREAMBLE;
++			ic->ic_flags &= ~IEEE80211_F_SHPREAMBLE;
++		} else
++			ic->ic_caps |= IEEE80211_C_SHPREAMBLE;
++	}
 +}
 +
 +static int
@@ -4859,23 +6187,38 @@ index 000000000..24fe69602
 +	struct bnw_softc *sc = ic->ic_ifp->if_softc;
 +	int error;
 +
++	if (nstate == IEEE80211_S_INIT || nstate == IEEE80211_S_SCAN)
++		bnw_sta_rates(sc);
 +	callout_stop(&sc->sc_scan_ch);
++	/* it follows us to the next channel, see below */
++	bnw_ap_off(sc);
 +	if (nstate != IEEE80211_S_INIT && sc->sc_running) {
 +		bnw_set_chan(sc, ic->ic_curchan);
 +		bnw_phy_set_addrs(sc->sc_phy, ic->ic_myaddr,
 +		    nstate == IEEE80211_S_SCAN ? zero : ic->ic_bss->ni_bssid);
 +	}
-+	if (sc->sc_beacon != NULL) {
++	if (sc->sc_beacon != NULL && sc->sc_bcnic == ic) {
 +		m_freem(sc->sc_beacon);
 +		sc->sc_beacon = NULL;
 +	}
 +	error = (*sc->sc_newstate)(ic, nstate, arg);
 +	if (nstate == IEEE80211_S_SCAN && sc->sc_running)
 +		callout_schedule(&sc->sc_scan_ch, hz / 5);
++	if (nstate == IEEE80211_S_RUN)
++		sc->sc_lastap = time_uptime;
 +	if (nstate == IEEE80211_S_RUN && sc->sc_running) {
++		if (sc->sc_txcalchan != sc->sc_curchan) {
++			int s = splnet();
++
++			/* on failure the transmitter works uncalibrated */
++			sc->sc_txcal = bnw_phy_txcal(sc->sc_phy, 1) == 0;
++			sc->sc_txcalchan = sc->sc_curchan;
++			splx(s);
++		}
 +		bnw_newassoc(ic->ic_bss, 1);
 +		bnw_updateslot(ic->ic_ifp);
 +		if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
++			sc->sc_bcnic = ic;
 +			sc->sc_beacon = ieee80211_beacon_alloc(ic, ic->ic_bss,
 +			    &sc->sc_bo);
 +			if (sc->sc_beacon == NULL)
@@ -4884,15 +6227,140 @@ index 000000000..24fe69602
 +			    ic->ic_bss->ni_intval);
 +			bnw_beacon_upload(sc);
 +		}
++		bnw_ap_on(sc);
 +	}
 +	return error;
++}
++
++/*
++ * bnw1.  The microcode does both roles in access point mode: it answers
++ * whatever is sent to our address, passes up group frames from the BSSID
++ * in its address filter (that of the network bnw0 is in), and does not
++ * take over the clock from beacons.  There is one radio, so bnw1 is on the
++ * air only while bnw0 is associated, and on that channel.
++ */
++static void
++bnw_ap_on(struct bnw_softc *sc)
++{
++	struct ieee80211com *ic = &sc->sc_apic;
++	struct ieee80211_channel *c;
++	int i;
++
++	if (sc->sc_apon || !sc->sc_running ||
++	    sc->sc_ic.ic_opmode != IEEE80211_M_STA ||
++	    sc->sc_ic.ic_state != IEEE80211_S_RUN ||
++	    (sc->sc_apif.if_flags & IFF_RUNNING) == 0 ||
++	    ic->ic_state != IEEE80211_S_RUN)
++		return;
++	c = &ic->ic_channels[sc->sc_curchan];
++	ic->ic_curchan = ic->ic_ibss_chan = ic->ic_des_chan = c;
++	ic->ic_bss->ni_chan = c;
++
++	if (sc->sc_beacon != NULL)
++		m_freem(sc->sc_beacon);
++	sc->sc_bcnic = ic;
++	sc->sc_beacon = ieee80211_beacon_alloc(ic, ic->ic_bss, &sc->sc_bo);
++	if (sc->sc_beacon == NULL) {
++		aprint_error_ifnet(&sc->sc_apif, "no beacon\n");
++		return;
++	}
++	ic->ic_flags |= IEEE80211_F_TIMUPDATE;
++	/* bnw0 may have been down in between */
++	for (i = BNW_NGROUPKEYS; i < BNW_NKEYS; i++)
++		if (sc->sc_hwkey[i].hk_algo != 0)
++			bnw_key_write(sc, i);
++	sc->sc_apon = true;
++	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval);
++	bnw_beacon_upload(sc);
++	bnw_updateslot(&sc->sc_apif);
++	bnw_phy_set_opmode(sc->sc_phy, 1,
++	    (sc->sc_if.if_flags & IFF_PROMISC) != 0, 1);
++	aprint_normal_ifnet(&sc->sc_apif, "on the air, channel %d\n",
++	    sc->sc_curchan);
++}
++
++static void
++bnw_ap_off(struct bnw_softc *sc)
++{
++	if (!sc->sc_apon)
++		return;
++	sc->sc_apon = false;
++	if (sc->sc_running) {
++		bnw_phy_set_opmode(sc->sc_phy, 0,
++		    (sc->sc_if.if_flags & IFF_PROMISC) != 0, 1);
++		bnw_updateslot(&sc->sc_if);
++	}
++	aprint_normal_ifnet(&sc->sc_apif, "off the air\n");
++}
++
++static int
++bnw_ap_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
++{
++	struct bnw_softc *sc = ic->ic_ifp->if_softc;
++	int error;
++
++	/* at the end, the stations are told first */
++	if (nstate != IEEE80211_S_INIT)
++		bnw_ap_off(sc);
++	error = (*sc->sc_newstate)(ic, nstate, arg);
++	/*
++	 * With its channel given, "scan" goes on to "run" in the call above.
++	 * All is done then; do not take it off the air again.
++	 */
++	if (ic->ic_state != nstate)
++		return error;
++	bnw_ap_off(sc);
++	if (sc->sc_beacon != NULL && sc->sc_bcnic == ic) {
++		m_freem(sc->sc_beacon);
++		sc->sc_beacon = NULL;
++	}
++	if (nstate == IEEE80211_S_RUN) {
++		bnw_newassoc(ic->ic_bss, 1);
++		bnw_ap_on(sc);
++	}
++	return error;
++}
++
++static int
++bnw_ap_init(struct ifnet *ifp)
++{
++	struct bnw_softc *sc = ifp->if_softc;
++	struct ieee80211com *ic = &sc->sc_apic;
++
++	bnw_ap_stop(ifp, 0);
++	if (ic->ic_opmode != IEEE80211_M_HOSTAP)
++		return EINVAL;
++	if (sc->sc_ic.ic_opmode != IEEE80211_M_STA)
++		return EBUSY;		/* bnw0 is the access point */
++	IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(ifp->if_sadl));
++	/* no scan of its own */
++	ic->ic_des_chan = &ic->ic_channels[MIN(sc->sc_curchan, 11)];
++	ifp->if_flags |= IFF_RUNNING;
++	ifp->if_flags &= ~IFF_OACTIVE;
++	ifp->if_timer = 1;
++	return ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
++}
++
++static void
++bnw_ap_stop(struct ifnet *ifp, int disable)
++{
++	struct bnw_softc *sc = ifp->if_softc;
++	struct bnw_node *bn, *next;
++
++	ieee80211_new_state(&sc->sc_apic, IEEE80211_S_INIT, -1);
++	TAILQ_FOREACH_SAFE(bn, &sc->sc_balist, bn_balist, next)
++		if (bn->bn_ni.ni_ic == &sc->sc_apic)
++			bnw_ba_reset(sc, bn, false);
++	ifp->if_flags &= ~(IFF_RUNNING | IFF_OACTIVE);
++	ifp->if_timer = 0;
 +}
 +
 +static int
 +bnw_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 +{
 +	struct bnw_softc *sc = ifp->if_softc;
-+	struct ieee80211com *ic = &sc->sc_ic;
++	struct ieee80211com *ic = bnw_ifp2ic(sc, ifp);
++	const bool ap = ic == &sc->sc_apic;
 +	int s, error = 0;
 +
 +	s = splnet();
@@ -4902,14 +6370,15 @@ index 000000000..24fe69602
 +			break;
 +		if (ifp->if_flags & IFF_UP) {
 +			if ((ifp->if_flags & IFF_RUNNING) == 0)
-+				error = bnw_init(ifp);
-+			else
++				error = (*ifp->if_init)(ifp);
++			else if (!ap)
 +				bnw_phy_set_opmode(sc->sc_phy,
-+				    ic->ic_opmode == IEEE80211_M_HOSTAP,
++				    ic->ic_opmode == IEEE80211_M_HOSTAP ||
++				    sc->sc_apon,
 +				    (ifp->if_flags & IFF_PROMISC) != 0 ||
 +				    ic->ic_opmode == IEEE80211_M_MONITOR, 1);
 +		} else if (ifp->if_flags & IFF_RUNNING)
-+			bnw_stop(ifp, 1);
++			(*ifp->if_stop)(ifp, 1);
 +		break;
 +	case SIOCADDMULTI:
 +	case SIOCDELMULTI:
@@ -4924,8 +6393,8 @@ index 000000000..24fe69602
 +	if (error == ENETRESET) {
 +		if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
 +		    (IFF_UP | IFF_RUNNING) &&
-+		    ic->ic_roaming != IEEE80211_ROAMING_MANUAL)
-+			error = bnw_init(ifp);
++		    (ap || ic->ic_roaming != IEEE80211_ROAMING_MANUAL))
++			error = (*ifp->if_init)(ifp);
 +		else
 +			error = 0;
 +	}
@@ -4942,8 +6411,712 @@ index 000000000..24fe69602
 +	if (error != ENETRESET)
 +		return error;
 +	if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING))
-+		return bnw_init(ifp);
++		return (*ifp->if_init)(ifp);
 +	return 0;
++}
++
++/* hw.bnw0.ht: takes effect when a station associates */
++static int
++bnw_sysctl_ht(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	struct ieee80211com *ic;
++	int i;
++	struct mbuf *m;
++	int error, s, val = sc->sc_ht;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val != 0 && val != 1)
++		return EINVAL;
++	s = splnet();
++	sc->sc_ht = val;
++	for (i = 0; i < 2; i++) {
++		ic = i == 0 ? &sc->sc_ic : &sc->sc_apic;
++		if (val) {
++			ic->ic_flags |= IEEE80211_F_WME;
++			ic->ic_flags_ext |= IEEE80211_FEXT_HT;
++		} else {
++			ic->ic_flags &= ~IEEE80211_F_WME;
++			ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
++		}
++	}
++	ic = sc->sc_bcnic;
++	if (sc->sc_beacon != NULL && ic->ic_state == IEEE80211_S_RUN &&
++	    (m = ieee80211_beacon_alloc(ic, ic->ic_bss, &sc->sc_bo)) != NULL) {
++		m_freem(sc->sc_beacon);
++		sc->sc_beacon = m;
++		ic->ic_flags |= IEEE80211_F_TIMUPDATE;
++		bnw_beacon_upload(sc);
++	}
++	splx(s);
++	return 0;
++}
++
++static int
++bnw_sysctl_htmcs(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, val = sc->sc_htmcs;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val < -1 || val >= BNW_NMCS)
++		return EINVAL;
++	sc->sc_htmcs = val;
++	return 0;
++}
++
++/*
++ * Bring-up aid: hw.bnw0.regval reads or writes the 16-bit word that
++ * hw.bnw0.reg names: 0x0nnnn a register of the 802.11 core, 0x1nnnn shared
++ * memory (byte offset), 0x2nnnn a scratch register of the microcode.
++ */
++static int
++bnw_sysctl_regval(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	const u_int space = (u_int)sc->sc_regaddr >> 16;
++	const uint16_t off = sc->sc_regaddr & 0xfffe;
++	int error, s, val = 0;
++
++	if (!sc->sc_running)
++		return ENXIO;
++	/* other core registers may not exist: bus error */
++	if (space == 0 && !(off >= 0x680 && off <= 0x69e) && off != 0x490 &&
++	    off != 0x3e0 && off != 0x3fc && off != 0x3fe)
++		return EINVAL;
++	if (space > 2 ||
++	    (space == 1 && off >= 0x2000) || (space == 2 && off >= 0x80))
++		return EINVAL;
++	s = splnet();
++	if (newp != NULL)
++		;
++	else if (space == 0)
++		val = bnw_reg_read2(sc, off);
++	else if (space == 1)
++		val = bnw_shm_read2(sc, SHM_SHARED, off);
++	else
++		val = bnw_shm_read2(sc, SHM_SCRATCH, sc->sc_regaddr & 0x7f);
++	splx(s);
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	s = splnet();
++	if (space == 0)
++		bnw_reg_write2(sc, off, val);
++	else if (space == 1)
++		bnw_shm_write2(sc, SHM_SHARED, off, val);
++	else
++		bnw_shm_write2(sc, SHM_SCRATCH, sc->sc_regaddr & 0x7f, val);
++	splx(s);
++	return 0;
++}
++
++static int
++bnw_sysctl_txant(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, val = sc->sc_txant;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val < BNW_TXANT_0 || val > BNW_TXANT_CDD)
++		return EINVAL;
++	sc->sc_txant = val;
++	return 0;
++}
++
++static int
++bnw_sysctl_txpower(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, s, val = sc->sc_txpower;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val != 0 && (val < 8 || val > 20))
++		return EINVAL;
++	if (!sc->sc_running)
++		return ENXIO;
++	s = splnet();
++	sc->sc_txpower = val;
++	bnw_phy_set_txpower(sc->sc_phy, val);
++	splx(s);
++	return 0;
++}
++
++/* Bring-up aid: how often each bit of ifsstat (0x690) is set, of 1000. */
++static int
++bnw_sysctl_ifsstat(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	u_int bit[16];
++	char buf[128];
++	uint16_t v;
++	size_t n = 0;
++	int i, j, s;
++
++	if (!sc->sc_running)
++		return ENXIO;
++	memset(bit, 0, sizeof(bit));
++	for (i = 0; i < 1000; i++) {
++		s = splnet();
++		v = bnw_reg_read2(sc, 0x690);
++		splx(s);
++		for (j = 0; j < 16; j++)
++			bit[j] += (v >> j) & 1;
++		DELAY(20);
++	}
++	for (j = 0; j < 16; j++)
++		n += snprintf(buf + n, sizeof(buf) - n, "%u ", bit[j]);
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++static int
++bnw_sysctl_httest(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, val = sc->sc_httest;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val < 0 || val > (BNW_HTTEST_LEGACY | BNW_HTTEST_SWCRYPT))
++		return EINVAL;
++	sc->sc_httest = val;
++	return 0;
++}
++
++/* hw.bnw0.ampdurx: 0 declines new Block Ack agreements */
++static int
++bnw_sysctl_ampdurx(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, val = sc->sc_ic.ic_ba_rxwin != 0;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val != 0 && val != 1)
++		return EINVAL;
++	sc->sc_ic.ic_ba_rxwin = sc->sc_apic.ic_ba_rxwin =
++	    val ? BNW_BA_RXWIN : 0;
++	return 0;
++}
++
++static int
++bnw_sysctl_bastats(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	const struct ieee80211_ba_stats *bs = &sc->sc_ic.ic_ba_stats;
++	char buf[256];
++
++	snprintf(buf, sizeof(buf), "agreed %u declined %u inorder %u held %u "
++	    "gap %u beyond %u old %u dup %u restart %u bar %u",
++	    bs->bs_agreed, bs->bs_declined, bs->bs_inorder, bs->bs_held,
++	    bs->bs_gap, bs->bs_beyond, bs->bs_old, bs->bs_dup, bs->bs_restart,
++	    bs->bs_bar);
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++/* hw.bnw0.ampdutx: most frames in an A-MPDU we send, 0 = none */
++static int
++bnw_sysctl_ampdutx(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, val = sc->sc_ampdutx;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val < 0 || val > BNW_BA_TXMAX)
++		return EINVAL;
++	sc->sc_ampdutx = val;
++	return 0;
++}
++
++static int
++bnw_sysctl_batxstats(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	char buf[320];
++
++	snprintf(buf, sizeof(buf), "asked %u agreed %u refused %u ampdus %u "
++	    "frames %u again %u lost %u noba %u supr %u bar %u qdrop %u "
++	    "nostat %u", sc->sc_bs.asked, sc->sc_bs.agreed, sc->sc_bs.refused,
++	    sc->sc_bs.ampdus, sc->sc_bs.frames, sc->sc_bs.again,
++	    sc->sc_bs.lost, sc->sc_bs.noba, sc->sc_bs.supr, sc->sc_bs.bar,
++	    sc->sc_bs.qdrop, sc->sc_bs.nostat);
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++/* counters by MCS: "sent/acknowledged at once" and "received" */
++static int
++bnw_sysctl_htstats(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	char buf[512];
++	size_t n = 0;
++	int i;
++
++	n = snprintf(buf, sizeof(buf), "tx");
++	for (i = 0; i < BNW_NMCS && n < sizeof(buf); i++)
++		n += snprintf(buf + n, sizeof(buf) - n, " %u/%u",
++		    sc->sc_nmcstx[i], sc->sc_nmcsok[i]);
++	if (n < sizeof(buf))
++		n += snprintf(buf + n, sizeof(buf) - n, " rx");
++	for (i = 0; i <= BNW_NMCS * 2 && n < sizeof(buf); i++)
++		n += snprintf(buf + n, sizeof(buf) - n, " %u",
++		    sc->sc_nmcsrx[i]);
++	if (n < sizeof(buf))
++		n += snprintf(buf + n, sizeof(buf) - n, " big %u",
++		    sc->sc_namsdu);
++	for (i = 0; i < (int)__arraycount(bnw_rxforms) &&
++	    n < (int)sizeof(buf); i++)
++		n += snprintf(buf + n, sizeof(buf) - n, " %s %u",
++		    bnw_rxforms[i], sc->sc_nrxform[i]);
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++/*
++ * As a station: data frames received by rate in Mb/s, "all/repeated", and
++ * what became of those that went no further.
++ */
++static int
++bnw_sysctl_starx(SYSCTLFN_ARGS)
++{
++	static const char *const cck[] = { "1", "2", "5.5", "11" };
++	static const struct { uint8_t code, mbps; } ofdm[] = {
++		{ 0xb, 6 }, { 0xf, 9 }, { 0xa, 12 }, { 0xe, 18 },
++		{ 0x9, 24 }, { 0xd, 36 }, { 0x8, 48 }, { 0xc, 54 },
++	};
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	const struct ieee80211_stats *st = &sc->sc_ic.ic_stats;
++	char buf[512];
++	size_t n = 0;
++	int i;
++
++	for (i = 0; i < __arraycount(cck) && n < sizeof(buf); i++)
++		n += snprintf(buf + n, sizeof(buf) - n, "%s:%u/%u ", cck[i],
++		    sc->sc_nstarx[0][i], sc->sc_nstaretry[0][i]);
++	for (i = 0; i < __arraycount(ofdm) && n < sizeof(buf); i++)
++		n += snprintf(buf + n, sizeof(buf) - n, "%u:%u/%u ",
++		    ofdm[i].mbps, sc->sc_nstarx[1][ofdm[i].code],
++		    sc->sc_nstaretry[1][ofdm[i].code]);
++	if (n < sizeof(buf))
++		snprintf(buf + n, sizeof(buf) - n,
++		    "dup %u replay %u nokey %u decap %u",
++		    st->is_rx_dup, st->is_rx_ccmpreplay, sc->sc_nrxnodec,
++		    st->is_rx_decap);
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++/* Used from the next association on. */
++static int
++bnw_sysctl_starate(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, val = sc->sc_starate;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	/* an access point that insists on 24 is not joined below that */
++	if (val != 0 && (val < 11 || val > 54))
++		return EINVAL;
++	sc->sc_starate = val;
++	return 0;
++}
++
++/* Used from the next association on, too. */
++static int
++bnw_sysctl_stacap(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, val = sc->sc_stacap;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	/* the receiver runs at 20 MHz, never let anybody believe more */
++	if ((val & ~BNW_STACAP_ALL) != 0 ||
++	    (val & (IEEE80211_HTCAP_CHWIDTH40 | IEEE80211_HTCAP_SGI40)) != 0)
++		return EINVAL;
++	sc->sc_stacap = val;
++	return 0;
++}
++
++/* How our frames end, BNW_TXSET_*; at once, for comparing. */
++static int
++bnw_sysctl_txset(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, s, val = sc->sc_txset;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if ((val & ~(BNW_TXSET_TAIL | BNW_TXSET_CCK1)) != 0)
++		return EINVAL;
++	if (!sc->sc_running)
++		return ENXIO;
++	s = splnet();
++	error = bnw_phy_txset(sc->sc_phy, val);
++	if (error == 0)
++		sc->sc_txset = val;
++	splx(s);
++	return error != 0 ? EIO : 0;
++}
++
++/* Transmit calibration: 1 = run it now, 0 = take the result out again. */
++static int
++bnw_sysctl_txcal(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, s, val = sc->sc_txcal;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val != 0 && val != 1)
++		return EINVAL;
++	if (!sc->sc_running)
++		return ENXIO;
++	s = splnet();
++	error = bnw_phy_txcal(sc->sc_phy, val);
++	splx(s);
++	if (error != 0)
++		return EIO;
++	sc->sc_txcal = val;
++	return 0;
++}
++
++/*
++ * Receive gains: 0 as Linux b43, 1 and 2 as brcmsmac, 3 our own; 4 chooses
++ * between 0 and 3; 5 as the vendor driver (the default).  Reads as the set in
++ * use.
++ */
++static int
++bnw_sysctl_rxgain(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	int error, s, val = sc->sc_rxgain;
++
++	node.sysctl_data = &val;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (val < 0 || val > BNW_RXGAIN_VENDOR)
++		return EINVAL;
++	if (!sc->sc_running)
++		return ENXIO;
++	s = splnet();
++	sc->sc_rxmanual = val != BNW_RXGAIN_AUTO;
++	sc->sc_rxwait = 0;
++	sc->sc_rxsum = sc->sc_rxn = sc->sc_rxlook = 0;
++	if (!sc->sc_rxmanual)
++		val = BNW_RXGAIN_NEAR;
++	error = bnw_phy_rxgain(sc->sc_phy, val);
++	splx(s);
++	if (error != 0)
++		return EIO;
++	sc->sc_rxgain = val;
++	return 0;
++}
++
++static int
++bnw_sysctl_ucstat(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	char buf[320];
++	int s;
++
++	if (!sc->sc_running)
++		return ENXIO;
++	s = splnet();
++	bnw_phy_ucstat(sc->sc_phy, buf, sizeof(buf));
++	splx(s);
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++static int
++bnw_sysctl_rxgainregs(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	char buf[512];
++	int error, s;
++
++	if (!sc->sc_running)
++		return ENXIO;
++	buf[0] = '\0';
++	s = splnet();
++	error = bnw_phy_rxshow(sc->sc_phy, buf, sizeof(buf));
++	splx(s);
++	if (error != 0)
++		return EIO;
++	node.sysctl_data = buf;
++	node.sysctl_size = strlen(buf) + 1;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++/*
++ * Bring-up aid: change single receive gain values, all in hex, as in
++ * "283=3640,t0.8=9" (register 0x283; table 0, offset 8).  hw.bnw0.rxgain
++ * puts them back.  All are checked before the first is written.
++ */
++static int
++bnw_sysctl_rxset(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	struct bnw_softc *sc = node.sysctl_data;
++	char buf[128], *p, *e;
++	u_long table, off, val;
++	int error, pass, s;
++
++	buf[0] = '\0';
++	node.sysctl_data = buf;
++	node.sysctl_size = sizeof(buf);
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (!sc->sc_running)
++		return ENXIO;
++	for (pass = 0; pass < 2; pass++) {
++		for (p = buf;; p = e + 1) {
++			table = 0;
++			if (*p == 't') {
++				table = strtoul(p + 1, &e, 16) + 1;
++				if (*e != '.' || table > 4)
++					return EINVAL;
++				p = e + 1;
++			}
++			off = strtoul(p, &e, 16);
++			if (e == p || *e != '=')
++				return EINVAL;
++			p = e + 1;
++			val = strtoul(p, &e, 16);
++			if (e == p || (*e != ',' && *e != '\0') ||
++			    off > 0xffff || val > 0xffff)
++				return EINVAL;
++			s = splnet();
++			sc->sc_rxmanual = true;
++			error = bnw_phy_rxset(sc->sc_phy, (int)table - 1, off,
++			    val, pass == 0);
++			splx(s);
++			if (error != 0)
++				return pass == 0 ? EINVAL : EIO;
++			if (*e == '\0')
++				break;
++		}
++	}
++	return 0;
++}
++
++static void
++bnw_sysctl_attach(struct bnw_softc *sc)
++{
++	const struct sysctlnode *node;
++
++	sc->sc_txant = BNW_TXANT_BOTH;
++	if (sysctl_createv(&sc->sc_sysctllog, 0, NULL, &node, 0,
++	    CTLTYPE_NODE, device_xname(sc->sc_dev),
++	    SYSCTL_DESCR("BCM43217 wireless"), NULL, 0, NULL, 0,
++	    CTL_HW, CTL_CREATE, CTL_EOL) != 0)
++		return;
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "ht", SYSCTL_DESCR("802.11n in access point mode"),
++	    bnw_sysctl_ht, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "htmcs", SYSCTL_DESCR("fixed MCS, or -1"),
++	    bnw_sysctl_htmcs, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "httest",
++	    SYSCTL_DESCR("802.11n tests: 1 = 11g rates, 2 = software AES"),
++	    bnw_sysctl_httest, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_STRING, "htstats", SYSCTL_DESCR("802.11n frames by MCS"),
++	    bnw_sysctl_htstats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_STRING, "starx",
++	    SYSCTL_DESCR("as a station: received frames by rate"),
++	    bnw_sysctl_starx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "starate",
++	    SYSCTL_DESCR("as a station: highest rate in Mb/s, 0 = all"),
++	    bnw_sysctl_starate, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT, "stacap",
++	    SYSCTL_DESCR("as a station: HT capabilities, 0x10000 = 2 streams, "
++	    "0x20000 = long preamble"),
++	    bnw_sysctl_stacap, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "txset", SYSCTL_DESCR("end of transmitted frames: "
++	    "1 = amplifier on longer, 2 = 802.11b from one antenna"),
++	    bnw_sysctl_txset, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "rxgain", SYSCTL_DESCR("set of receive gains"),
++	    bnw_sysctl_rxgain, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_STRING, "rxgainregs", SYSCTL_DESCR("receive gains in use"),
++	    bnw_sysctl_rxgainregs, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_STRING, "ucstat", SYSCTL_DESCR("microcode counters"),
++	    bnw_sysctl_ucstat, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_STRING, "rxset", SYSCTL_DESCR("change receive gains"),
++	    bnw_sysctl_rxset, 0, (void *)sc, 128, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "ampdurx", SYSCTL_DESCR("accept A-MPDUs"),
++	    bnw_sysctl_ampdurx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "ampdutx",
++	    SYSCTL_DESCR("most frames in a sent A-MPDU, 0 = off"),
++	    bnw_sysctl_ampdutx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_STRING, "batxstats", SYSCTL_DESCR("sent A-MPDUs"),
++	    bnw_sysctl_batxstats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "txcal",
++	    SYSCTL_DESCR("transmit calibration: 1 = run now, 0 = none"),
++	    bnw_sysctl_txcal, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_STRING, "bastats", SYSCTL_DESCR("A-MPDU reordering"),
++	    bnw_sysctl_bastats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_INT, "rxdbm",
++	    SYSCTL_DESCR("signal of the last frame from a station, dBm"),
++	    NULL, 0, &sc->sc_rxdbm, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_INT, "rxdbm0", SYSCTL_DESCR("the same, chain 0"),
++	    NULL, 0, &sc->sc_rxchain[0], 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_INT, "rxdbm1", SYSCTL_DESCR("the same, chain 1"),
++	    NULL, 0, &sc->sc_rxchain[1], 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "txant",
++	    SYSCTL_DESCR("data frames from chain: 1 = 0, 2 = 1, 3 = both, "
++	    "4 = both with CDD"),
++	    bnw_sysctl_txant, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "txpower",
++	    SYSCTL_DESCR("transmit power limit in dBm, 0 = regulations"),
++	    bnw_sysctl_txpower, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
++	    CTLTYPE_INT, "reg", SYSCTL_DESCR("what regval shows"),
++	    NULL, 0, &sc->sc_regaddr, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
++	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT, "regval",
++	    SYSCTL_DESCR("register or microcode memory at reg"),
++	    bnw_sysctl_regval, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
++	    CTLTYPE_STRING, "ifsstat", SYSCTL_DESCR("medium state samples"),
++	    bnw_sysctl_ifsstat, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
++}
++
++static void
++bnw_ic_attach(struct bnw_softc *sc, struct ieee80211com *ic, struct ifnet *ifp)
++{
++	const bool ap = ic == &sc->sc_apic;
++	int i;
++
++	ic->ic_ifp = ifp;
++	ic->ic_phytype = IEEE80211_T_OFDM;
++	ic->ic_opmode = ap ? IEEE80211_M_HOSTAP : IEEE80211_M_STA;
++	ic->ic_state = IEEE80211_S_INIT;
++	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
++	    IEEE80211_C_SHPREAMBLE |
++	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM |
++	    IEEE80211_C_WME | IEEE80211_C_HT;
++	ic->ic_wme.wme_update = bnw_wme_update;
++	ic->ic_htcaps = IEEE80211_HTCAP_SMPS_OFF;	/* 20 MHz, long GI */
++	sc->sc_stacap = IEEE80211_HTCAP_SMPS_OFF;
++	ic->ic_ampdu_params = BNW_AMPDU_PARAMS;
++	ic->ic_ba_rxwin = BNW_BA_RXWIN;
++	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
++	/*
++	 * 802.11n, and WMM, which it needs.  hw.bnw0.ht=0 turns both off
++	 * for the stations that associate afterwards.
++	 */
++	ic->ic_flags |= IEEE80211_F_WME;
++	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
++	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
++	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
++	/* the imported 2057 rev 14 channel table ends at channel 11 */
++	for (i = 1; i <= 11; i++) {
++		ic->ic_channels[i].ic_freq =
++		    ieee80211_ieee2mhz(i, IEEE80211_CHAN_2GHZ);
++		ic->ic_channels[i].ic_flags = IEEE80211_CHAN_CCK |
++		    IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN |
++		    IEEE80211_CHAN_2GHZ;
++	}
++
++	if_initialize(ifp);
++	ieee80211_ifattach(ic);
++	ifp->if_percpuq = if_percpuq_create(ifp);
++	if_register(ifp);
++	sc->sc_newstate = ic->ic_newstate;
++	ic->ic_newstate = ap ? bnw_ap_newstate : bnw_newstate;
++	ic->ic_newassoc = bnw_newassoc;
++	ic->ic_node_alloc = bnw_node_alloc;
++	ic->ic_crypto.cs_key_alloc = bnw_key_alloc;
++	ic->ic_crypto.cs_key_delete = bnw_key_delete;
++	ic->ic_crypto.cs_key_set = bnw_key_set;
++	ic->ic_updateslot = bnw_updateslot;
++	ic->ic_ba_tx_resp = bnw_ba_resp;
++	ic->ic_ba_tx_stop = bnw_ba_stop;
++	ic->ic_ba_tx_newkey = bnw_ba_newkey;
++	sc->sc_set_tim = ic->ic_set_tim;
++	ic->ic_set_tim = bnw_set_tim;
++	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
 +}
 +
 +static void
@@ -4953,7 +7126,7 @@ index 000000000..24fe69602
 +	struct ifnet *ifp = &sc->sc_if, *eth;
 +	char intrbuf[PCI_INTRSTR_LEN];
 +	pcireg_t cmd, irqmask;
-+	int i, error;
++	int error;
 +
 +	if ((error = bnw_dma_alloc(sc, &sc->sc_rxseg, &sc->sc_rxkva)) != 0 ||
 +	    (error = bnw_dma_alloc(sc, &sc->sc_txseg, &sc->sc_txkva)) != 0 ||
@@ -4965,6 +7138,7 @@ index 000000000..24fe69602
 +	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
 +	    (cmd & 0xffff) | PCI_COMMAND_MASTER_ENABLE);
 +
++	TAILQ_INIT(&sc->sc_balist);
 +	callout_init(&sc->sc_scan_ch, 0);
 +	callout_setfunc(&sc->sc_scan_ch, bnw_next_scan, sc);
 +	callout_init(&sc->sc_tick_ch, 0);
@@ -5021,42 +7195,30 @@ index 000000000..24fe69602
 +	strlcpy(ifp->if_xname, device_xname(sc->sc_dev), IFNAMSIZ);
 +	IFQ_SET_READY(&ifp->if_snd);
 +
-+	ic->ic_ifp = ifp;
-+	ic->ic_phytype = IEEE80211_T_OFDM;
-+	ic->ic_opmode = IEEE80211_M_STA;
-+	ic->ic_state = IEEE80211_S_INIT;
-+	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
-+	    IEEE80211_C_SHPREAMBLE |
-+	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM;
-+	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
-+	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
-+	/* the imported 2057 rev 14 channel table ends at channel 11 */
-+	for (i = 1; i <= 11; i++) {
-+		ic->ic_channels[i].ic_freq =
-+		    ieee80211_ieee2mhz(i, IEEE80211_CHAN_2GHZ);
-+		ic->ic_channels[i].ic_flags = IEEE80211_CHAN_CCK |
-+		    IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN |
-+		    IEEE80211_CHAN_2GHZ;
-+	}
-+
-+	if_initialize(ifp);
-+	ieee80211_ifattach(ic);
-+	ifp->if_percpuq = if_percpuq_create(ifp);
-+	if_register(ifp);
-+	sc->sc_newstate = ic->ic_newstate;
-+	ic->ic_newstate = bnw_newstate;
-+	ic->ic_newassoc = bnw_newassoc;
-+	ic->ic_node_alloc = bnw_node_alloc;
-+	ic->ic_crypto.cs_key_alloc = bnw_key_alloc;
-+	ic->ic_crypto.cs_key_delete = bnw_key_delete;
-+	ic->ic_crypto.cs_key_set = bnw_key_set;
++	sc->sc_ht = 1;
++	sc->sc_ampdutx = BNW_BA_TXMAX;
++	sc->sc_htmcs = -1;
 +	sc->sc_amrr.amrr_min_success_threshold = 1;
 +	sc->sc_amrr.amrr_max_success_threshold = 10;
-+	ic->ic_updateslot = bnw_updateslot;
-+	sc->sc_set_tim = ic->ic_set_tim;
-+	ic->ic_set_tim = bnw_set_tim;
-+	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
++	bnw_ic_attach(sc, ic, ifp);
++	sc->sc_bcnic = ic;
++
++	/* the access point of a repeater */
++	IEEE80211_ADDR_COPY(sc->sc_apic.ic_myaddr, ic->ic_myaddr);
++	ifp = &sc->sc_apif;
++	ifp->if_softc = sc;
++	ifp->if_init = bnw_ap_init;
++	ifp->if_ioctl = bnw_ioctl;
++	ifp->if_start = bnw_start;
++	ifp->if_watchdog = bnw_watchdog;
++	ifp->if_stop = bnw_ap_stop;
++	ifp->if_flags = IFF_SIMPLEX | IFF_BROADCAST | IFF_MULTICAST;
++	snprintf(ifp->if_xname, IFNAMSIZ, "bnw%d",
++	    device_unit(sc->sc_dev) + 1);
++	IFQ_SET_READY(&ifp->if_snd);
++	bnw_ic_attach(sc, &sc->sc_apic, ifp);
 +	ieee80211_announce(ic);
++	bnw_sysctl_attach(sc);
 +}
 +
 +static void
@@ -5713,10 +7875,10 @@ index 000000000..e12a23857
 +}
 diff --git a/sys/arch/evbmips/bcm63381/machdep.c b/sys/arch/evbmips/bcm63381/machdep.c
 new file mode 100644
-index 000000000..6eb947301
+index 000000000..b76e8e43b
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/machdep.c
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,562 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -5745,6 +7907,7 @@ index 000000000..6eb947301
 +#include <sys/kernel.h>
 +#include <sys/ksyms.h>
 +#include <sys/mount.h>
++#include <sys/msgbuf.h>
 +#include <sys/reboot.h>
 +
 +#include <uvm/uvm_extern.h>
@@ -5769,6 +7932,93 @@ index 000000000..6eb947301
 +
 +int mem_cluster_cnt;
 +phys_ram_seg_t mem_clusters[VM_PHYSSEG_MAX];
++
++/*
++ * The end of the message buffer survives a restart in these places, so that
++ * dmesg can show the reason of a panic afterwards.  (The message buffer
++ * itself, at the end of RAM, does not: something overwrites it before the
++ * kernel starts.)  More than one, because what CFE uses is not known.
++ */
++#define	LASTWORDS_SIZE	0x2000
++#define	LASTWORDS_MAGIC	0x4c573633	/* LW63 */
++struct lastwords {
++	uint32_t	lw_magic;
++	uint32_t	lw_len;
++	uint32_t	lw_sum;
++	char		lw_text[LASTWORDS_SIZE - 12];
++};
++CTASSERT(sizeof(struct lastwords) == LASTWORDS_SIZE);
++CTASSERT((LASTWORDS_SIZE & (PAGE_SIZE - 1)) == 0);
++static const paddr_t lastwords_pa[] = { 0x02800000, 0x04000000, 0x06000000 };
++
++static uint32_t
++lastwords_sum(const struct lastwords *lw)
++{
++	uint32_t sum = lw->lw_len;
++
++	for (uint32_t i = 0; i < lw->lw_len; i++)
++		sum = (sum << 1 | sum >> 31) ^ (uint8_t)lw->lw_text[i];
++	return sum;
++}
++
++static void
++lastwords_save(void)
++{
++	const struct kern_msgbuf *mbp = msgbufp;
++	struct lastwords *lw;
++	/* after a panic all that fits, else only a sign that this works */
++	uint32_t len = panicstr != NULL ? sizeof(lw->lw_text) : 200;
++	long x;
++
++	if (!msgbufenabled || mbp->msg_bufs < (long)len)
++		return;
++	for (size_t i = 0; i < __arraycount(lastwords_pa); i++) {
++		lw = (void *)MIPS_PHYS_TO_KSEG0(lastwords_pa[i]);
++		x = mbp->msg_bufx - (long)len;
++		if (x < 0)
++			x += mbp->msg_bufs;
++		for (uint32_t j = 0; j < len; j++) {
++			lw->lw_text[j] = mbp->msg_bufc[x];
++			if (++x >= mbp->msg_bufs)
++				x = 0;
++		}
++		lw->lw_len = len;
++		lw->lw_sum = lastwords_sum(lw);
++		lw->lw_magic = LASTWORDS_MAGIC;
++	}
++	mips_dcache_wbinv_all();
++}
++
++static void
++lastwords_show(void)
++{
++	bool shown = false;
++
++	for (size_t i = 0; i < __arraycount(lastwords_pa); i++) {
++		struct lastwords *lw =
++		    (void *)MIPS_PHYS_TO_KSEG0(lastwords_pa[i]);
++		const bool ok = lw->lw_magic == LASTWORDS_MAGIC &&
++		    lw->lw_len <= sizeof(lw->lw_text) &&
++		    lw->lw_sum == lastwords_sum(lw);
++
++		printf("last words at %#" PRIxPADDR ": %s\n", lastwords_pa[i],
++		    ok ? "kept" : "none");
++		if (ok && !shown) {
++			shown = true;
++			printf("before> ");
++			for (uint32_t j = 0; j < lw->lw_len; j++) {
++				const char c = lw->lw_text[j];
++
++				if (c == '\n' && j + 1 < lw->lw_len)
++					printf("\nbefore> ");
++				else if (c >= ' ' && c < 0x7f)
++					printf("%c", c);
++			}
++			printf("\n");
++		}
++		lw->lw_magic = 0;
++	}
++}
 +
 +void	mach_init(u_long, u_long, u_long, u_long);
 +
@@ -6003,14 +8253,20 @@ index 000000000..6eb947301
 +	 */
 +	physmem = btoc(BCM63381_RAM_USABLE);
 +	mem_clusters[0].start = PAGE_SIZE;
++	for (size_t i = 0; i < __arraycount(lastwords_pa); i++) {
++		mem_clusters[i].size = lastwords_pa[i] - mem_clusters[i].start;
++		mem_clusters[i + 1].start = lastwords_pa[i] + LASTWORDS_SIZE;
++	}
 +	/* the last usable page holds the loader's TP1 park loop */
-+	mem_clusters[0].size = BCM63381_TP1_PARK_PA - PAGE_SIZE;
-+	mem_cluster_cnt = 1;
++	mem_cluster_cnt = __arraycount(lastwords_pa) + 1;
++	mem_clusters[mem_cluster_cnt - 1].size = BCM63381_TP1_PARK_PA -
++	    mem_clusters[mem_cluster_cnt - 1].start;
 +
 +	mips_page_physload(MIPS_KSEG0_START, kernend,
 +	    mem_clusters, mem_cluster_cnt, NULL, 0);
 +
 +	mips_init_msgbuf();
++	lastwords_show();
 +	pmap_bootstrap();
 +	mips_init_lwp0_uarea();
 +
@@ -6080,6 +8336,7 @@ index 000000000..6eb947301
 +	printf("resetting...\n\n");
 +	delay(100000);
 +
++	lastwords_save();
 +	BCM63381_REG(BCM63381_SOFTRST) = BCM63381_SOFTRST_RESET;
 +
 +	for (;;)
@@ -6282,10 +8539,10 @@ index 000000000..2e621964a
 +}
 diff --git a/sys/arch/evbmips/conf/BCM63381 b/sys/arch/evbmips/conf/BCM63381
 new file mode 100644
-index 000000000..aaf7cd0cf
+index 000000000..6181caa7b
 --- /dev/null
 +++ b/sys/arch/evbmips/conf/BCM63381
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,61 @@
 +# $NetBSD$
 +#
 +# BCM63381 -- Broadcom BCM63381 ADSL routers (ZTE / OTE Speedport Entry 2i).
@@ -6301,12 +8558,15 @@ index 000000000..aaf7cd0cf
 +options 	FPEMUL		# emulate FPU insn
 +
 +options 	HZ=100
-+options 	MSGBUFSIZE=16384
++options 	MSGBUFSIZE=32768	# kept over a restart, see machdep.c
 +
 +# Debugging
 +options 	DIAGNOSTIC	# extra kernel sanity checking
 +options 	DDB		# kernel dynamic debugger
 +options 	DDB_HISTORY_SIZE=100
++options 	DDB_ONPANIC=0	# no console on a router: restart instead
++options 	HEARTBEAT	# panic when soft interrupts are stuck
++options 	HEARTBEAT_MAX_PERIOD_DEFAULT=20
 +
 +# File systems
 +file-system	FFS		# Berkeley Fast Filesystem

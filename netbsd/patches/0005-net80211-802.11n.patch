@@ -1,0 +1,1682 @@
+diff --git a/sys/net80211/files.net80211 b/sys/net80211/files.net80211
+index 38ef21f5a..7b5a99bc3 100644
+--- a/sys/net80211/files.net80211
++++ b/sys/net80211/files.net80211
+@@ -7,6 +7,7 @@ file	net80211/ieee80211_crypto_ccmp.c	wlan
+ file	net80211/ieee80211_crypto_none.c	wlan
+ file	net80211/ieee80211_crypto_tkip.c	wlan
+ file	net80211/ieee80211_crypto_wep.c		wlan
++file	net80211/ieee80211_ht.c			wlan
+ file	net80211/ieee80211_input.c		wlan
+ file	net80211/ieee80211_ioctl.c		wlan
+ file	net80211/ieee80211_netbsd.c		wlan
+diff --git a/sys/net80211/ieee80211.c b/sys/net80211/ieee80211.c
+index e27dbf4f9..6bf5c237c 100644
+--- a/sys/net80211/ieee80211.c
++++ b/sys/net80211/ieee80211.c
+@@ -257,6 +257,7 @@ ieee80211_ifattach(struct ieee80211com *ic)
+ 	ic->ic_txpowlimit = IEEE80211_TXPOWER_MAX;
+ 
+ 	LIST_INSERT_HEAD(&ieee80211com_head, ic, ic_list);
++	ieee80211_ht_attach(ic);
+ 	ieee80211_node_attach(ic);
+ 	ieee80211_proto_attach(ic);
+ 
+@@ -285,6 +286,7 @@ ieee80211_ifdetach(struct ieee80211com *ic)
+ 	ieee80211_proto_detach(ic);
+ 	ieee80211_crypto_detach(ic);
+ 	ieee80211_node_detach(ic);
++	ieee80211_ht_detach(ic);
+ 	LIST_REMOVE(ic, ic_list);
+ 	ifmedia_fini(&ic->ic_media);
+ 
+diff --git a/sys/net80211/ieee80211.h b/sys/net80211/ieee80211.h
+index 09fb50a12..b7250b96f 100644
+--- a/sys/net80211/ieee80211.h
++++ b/sys/net80211/ieee80211.h
+@@ -141,7 +141,9 @@ struct ieee80211_qosframe_addr4 {
+ #define	IEEE80211_FC0_SUBTYPE_DISASSOC		0xa0
+ #define	IEEE80211_FC0_SUBTYPE_AUTH		0xb0
+ #define	IEEE80211_FC0_SUBTYPE_DEAUTH		0xc0
++#define	IEEE80211_FC0_SUBTYPE_ACTION		0xd0
+ /* for TYPE_CTL */
++#define	IEEE80211_FC0_SUBTYPE_BAR		0x80
+ #define	IEEE80211_FC0_SUBTYPE_PS_POLL		0xa0
+ #define	IEEE80211_FC0_SUBTYPE_RTS		0xb0
+ #define	IEEE80211_FC0_SUBTYPE_CTS		0xc0
+@@ -320,6 +322,86 @@ struct ieee80211_wme_param {
+ 	struct ieee80211_wme_acparams	params_acParams[WME_NUM_AC];
+ } __packed;
+ 
++/*
++ * 802.11n: HT Capabilities and HT Operation elements.
++ */
++struct ieee80211_ie_htcap {
++	u_int8_t	hc_id;		/* IEEE80211_ELEMID_HTCAP */
++	u_int8_t	hc_len;		/* 26 */
++	u_int8_t	hc_cap[2];	/* IEEE80211_HTCAP_*, little endian */
++	u_int8_t	hc_ampdu;	/* IEEE80211_AMPDU_PARAM_* */
++	u_int8_t	hc_mcs[16];	/* received MCS bitmap and more */
++	u_int8_t	hc_extcap[2];
++	u_int8_t	hc_txbf[4];
++	u_int8_t	hc_asel;
++} __packed;
++
++#define	IEEE80211_HTCAP_CHWIDTH40	0x0002
++#define	IEEE80211_HTCAP_SMPS		0x000c
++#define	IEEE80211_HTCAP_SMPS_OFF	0x000c	/* no spatial mux power save */
++#define	IEEE80211_HTCAP_SGI20		0x0020
++#define	IEEE80211_HTCAP_SGI40		0x0040
++#define	IEEE80211_HTCAP_AMSDU7935	0x0800
++
++#define	IEEE80211_AMPDU_PARAM_MAXLEN	0x03	/* 8 KB << n */
++#define	IEEE80211_AMPDU_PARAM_SPACING	0x1c
++
++struct ieee80211_ie_htop {
++	u_int8_t	ho_id;		/* IEEE80211_ELEMID_HTINFO */
++	u_int8_t	ho_len;		/* 22 */
++	u_int8_t	ho_chan;	/* primary channel */
++	u_int8_t	ho_op[5];
++	u_int8_t	ho_basicmcs[16];
++} __packed;
++
++/* ho_op[1] */
++#define	IEEE80211_HTOP1_PROT_MIXED	0x03	/* non-HT stations in the BSS */
++#define	IEEE80211_HTOP1_NONGF		0x04	/* no greenfield reception */
++
++/*
++ * Block Ack action frames.
++ */
++#define	IEEE80211_ACTION_CAT_BA		3
++#define	IEEE80211_ACTION_ADDBA_REQ	0
++#define	IEEE80211_ACTION_ADDBA_RESP	1
++#define	IEEE80211_ACTION_DELBA		2
++
++struct ieee80211_action_addba_req {
++	u_int8_t	ba_category;
++	u_int8_t	ba_action;
++	u_int8_t	ba_dialog;
++	u_int8_t	ba_params[2];
++	u_int8_t	ba_timeout[2];
++	u_int8_t	ba_ssn[2];
++} __packed;
++
++/* ba_params */
++#define	IEEE80211_BA_PARAM_AMSDU	0x0001
++#define	IEEE80211_BA_PARAM_IMMEDIATE	0x0002
++#define	IEEE80211_BA_PARAM_TID		0x003c
++#define	IEEE80211_BA_PARAM_TID_S	2
++#define	IEEE80211_BA_PARAM_SIZE_S	6
++
++struct ieee80211_action_delba {
++	u_int8_t	ba_category;
++	u_int8_t	ba_action;
++	u_int8_t	ba_params[2];
++	u_int8_t	ba_reason[2];
++} __packed;
++
++#define	IEEE80211_DELBA_INITIATOR	0x0800
++#define	IEEE80211_DELBA_TID_S		12
++#define	IEEE80211_DELBA_REASON_END	38
++
++struct ieee80211_action_addba_resp {
++	u_int8_t	ba_category;
++	u_int8_t	ba_action;
++	u_int8_t	ba_dialog;
++	u_int8_t	ba_status[2];
++	u_int8_t	ba_params[2];
++	u_int8_t	ba_timeout[2];
++} __packed;
++
+ /*
+  * Management Notification Frame
+  */
+@@ -359,6 +441,17 @@ struct ieee80211_frame_cts {
+ 	/* FCS */
+ } __packed;
+ 
++struct ieee80211_frame_bar {
++	u_int8_t	i_fc[2];
++	u_int8_t	i_dur[2];
++	u_int8_t	i_ra[IEEE80211_ADDR_LEN];
++	u_int8_t	i_ta[IEEE80211_ADDR_LEN];
++	u_int8_t	i_ctl[2];	/* the TID in the top four bits */
++	u_int8_t	i_seq[2];
++	/* FCS */
++} __packed;
++#define	IEEE80211_BAR_MULTITID		0x02
++
+ struct ieee80211_frame_ack {
+ 	u_int8_t	i_fc[2];
+ 	u_int8_t	i_dur[2];
+@@ -672,7 +765,8 @@ enum {
+ 	IEEE80211_STATUS_TOO_MANY_STATIONS	= 22,
+ 	IEEE80211_STATUS_RATES			= 23,
+ 	IEEE80211_STATUS_SHORTSLOT_REQUIRED	= 25,
+-	IEEE80211_STATUS_DSSSOFDM_REQUIRED	= 26
++	IEEE80211_STATUS_DSSSOFDM_REQUIRED	= 26,
++	IEEE80211_STATUS_DECLINED		= 37
+ };
+ 
+ #define	IEEE80211_WEP_KEYLEN		5	/* 40bit */
+diff --git a/sys/net80211/ieee80211_crypto.h b/sys/net80211/ieee80211_crypto.h
+index 015800b59..aee14301f 100644
+--- a/sys/net80211/ieee80211_crypto.h
++++ b/sys/net80211/ieee80211_crypto.h
+@@ -84,6 +84,7 @@ struct ieee80211_key {
+ #define	wk_txmic	wk_key+IEEE80211_KEYBUF_SIZE+0	/* XXX can't () right */
+ #define	wk_rxmic	wk_key+IEEE80211_KEYBUF_SIZE+8	/* XXX can't () right */
+ 	u_int64_t	wk_keyrsc;	/* key receive sequence counter */
++	u_int64_t	wk_tidrsc[16];	/* the same for QoS frames, by TID */
+ 	u_int64_t	wk_keytsc;	/* key transmit sequence counter */
+ 	const struct ieee80211_cipher *wk_cipher;
+ 	void		*wk_private;	/* private cipher state */
+@@ -174,6 +175,8 @@ extern	const struct ieee80211_cipher ieee80211_cipher_wep;
+ extern	const struct ieee80211_cipher ieee80211_cipher_tkip;
+ extern	const struct ieee80211_cipher ieee80211_cipher_ccmp;
+ 
++int	ieee80211_ccmp_swencrypt(struct ieee80211com *, struct ieee80211_key *,
++	    struct mbuf *);
+ void	ieee80211_crypto_register(const struct ieee80211_cipher *);
+ void	ieee80211_crypto_unregister(const struct ieee80211_cipher *);
+ int	ieee80211_crypto_available(u_int cipher);
+diff --git a/sys/net80211/ieee80211_crypto_ccmp.c b/sys/net80211/ieee80211_crypto_ccmp.c
+index b3becde6b..161523609 100644
+--- a/sys/net80211/ieee80211_crypto_ccmp.c
++++ b/sys/net80211/ieee80211_crypto_ccmp.c
+@@ -127,6 +127,7 @@ static int
+ ccmp_setkey(struct ieee80211_key *k)
+ {
+ 	struct ccmp_ctx *ctx = k->wk_private;
++	int i;
+ 
+ 	if (k->wk_keylen != (128/NBBY)) {
+ 		IEEE80211_DPRINTF(ctx->cc_ic, IEEE80211_MSG_CRYPTO,
+@@ -134,6 +135,8 @@ ccmp_setkey(struct ieee80211_key *k)
+ 			__func__, k->wk_keylen, 128/NBBY);
+ 		return 0;
+ 	}
++	for (i = 0; i < 16; i++)
++		k->wk_tidrsc[i] = k->wk_keyrsc;
+ 	if (k->wk_flags & IEEE80211_KEY_SWCRYPT)
+ 		aes_setenckey128(&ctx->cc_aes, k->wk_key);
+ 	return 1;
+@@ -203,7 +206,7 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
+ 	struct ccmp_ctx *ctx = k->wk_private;
+ 	struct ieee80211_frame *wh;
+ 	uint8_t *ivp;
+-	uint64_t pn;
++	uint64_t pn, *rsc;
+ 
+ 	/*
+ 	 * Header should have extended IV and sequence number;
+@@ -222,7 +225,19 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
+ 		return 0;
+ 	}
+ 	pn = READ_6(ivp[0], ivp[1], ivp[4], ivp[5], ivp[6], ivp[7]);
+-	if (pn <= k->wk_keyrsc) {
++	/*
++	 * A station may send the frames of different traffic classes in
++	 * another order than it numbered them: one counter for each TID.
++	 */
++	rsc = &k->wk_keyrsc;
++	if (ieee80211_has_qos(wh)) {
++		/* the QoS control field ends the header */
++		rsc = &k->wk_tidrsc[(IEEE80211_IS_DSTODS(wh) ?
++		    ((struct ieee80211_qosframe_addr4 *)wh)->i_qos[0] :
++		    ((struct ieee80211_qosframe *)wh)->i_qos[0]) &
++		    IEEE80211_QOS_TID];
++	}
++	if (pn <= *rsc) {
+ 		/*
+ 		 * Replay violation.
+ 		 */
+@@ -252,7 +267,7 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
+ 	/*
+ 	 * Ok to update rsc now.
+ 	 */
+-	k->wk_keyrsc = pn;
++	*rsc = pn;
+ 
+ 	return 1;
+ }
+@@ -376,6 +391,22 @@ ccmp_encrypt(struct ieee80211_key *key, struct mbuf *m, int hdrlen)
+ 	return m_append(m, ccmp.ic_trailer, mic);
+ }
+ 
++/*
++ * Encrypt in software a frame that ic_encap left to the hardware, for a
++ * driver whose chip cannot do it for this frame.
++ */
++int
++ieee80211_ccmp_swencrypt(struct ieee80211com *ic, struct ieee80211_key *key,
++    struct mbuf *m)
++{
++	struct ccmp_ctx *ctx = key->wk_private;
++
++	KASSERT(key->wk_cipher == &ccmp);
++	KASSERT((key->wk_flags & IEEE80211_KEY_SWCRYPT) == 0);
++	aes_setenckey128(&ctx->cc_aes, key->wk_key);
++	return ccmp_encrypt(key, m, ieee80211_hdrspace(ic, mtod(m, void *)));
++}
++
+ static int
+ ccmp_decrypt(struct ieee80211_key *key, u_int64_t pn, struct mbuf *m,
+     int hdrlen)
+diff --git a/sys/net80211/ieee80211_ht.c b/sys/net80211/ieee80211_ht.c
+new file mode 100644
+index 000000000..7a164686a
+--- /dev/null
++++ b/sys/net80211/ieee80211_ht.c
+@@ -0,0 +1,446 @@
++/*	$NetBSD$	*/
++
++/*
++ * 802.11n: reception of A-MPDUs, and the action frames for both directions.
++ *
++ * A station that wants to send A-MPDUs asks for a Block Ack agreement for one
++ * traffic class (TID).  The hardware acknowledges the frames of an A-MPDU one
++ * by one, and the station repeats only the lost ones, so they arrive out of
++ * order.  This file puts them back in order, as the "receive reordering
++ * buffer" of the standard says.
++ *
++ * Everything here runs at splnet().
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/callout.h>
++#include <sys/kernel.h>
++#include <sys/malloc.h>
++#include <sys/mbuf.h>
++#include <sys/socket.h>
++
++#include <net/if.h>
++#include <net/if_ether.h>
++#include <net/if_media.h>
++
++#include <net80211/ieee80211_var.h>
++
++#define	BA_SEQ(x)		((x) & 0xfff)
++/* a is before b, on the circle of 4096 sequence numbers */
++#define	BA_BEFORE(a, b)		(BA_SEQ((a) - (b)) >= 0x800)
++
++/* do not wait longer than this for a missing frame */
++#define	BA_GAP_TICKS		MAX(hz / 10, 1)
++/* so many old frames in a row: the station started numbering anew */
++#define	BA_MAX_OLD		(2 * IEEE80211_BA_MAXWIN)
++
++struct ieee80211_rx_ba {
++	u_int16_t	ba_start;	/* next frame to pass up */
++	u_int16_t	ba_size;	/* window, a power of two */
++	u_int16_t	ba_count;	/* frames waiting */
++	u_int16_t	ba_old;		/* frames before the window, in a row */
++	int		ba_stamp;	/* when the wait for ba_start began */
++	struct ieee80211_rx_ba_slot {
++		struct mbuf	*bs_m;
++		int		bs_rssi;
++		u_int32_t	bs_rstamp;
++	}		ba_slot[IEEE80211_BA_MAXWIN];
++};
++
++/*
++ * May this frame belong to an agreement?  Frames of unknown senders come with
++ * ic_bss as their node.  For an access point that is never a station; for a
++ * station it is the access point, if the sender's address says so too.
++ */
++static bool
++ba_peer(const struct ieee80211com *ic, const struct ieee80211_node *ni,
++    const u_int8_t *sender)
++{
++	if (ic->ic_opmode == IEEE80211_M_STA)
++		return ni == ic->ic_bss &&
++		    IEEE80211_ADDR_EQ(sender, ni->ni_macaddr);
++	return ni != ic->ic_bss;
++}
++
++/*
++ * Pass up the frame for ba_start, if it is there, and move on.  The input path
++ * can end the association, so callers must get the agreement again.
++ */
++static void
++ba_step(struct ieee80211com *ic, struct ieee80211_node *ni,
++    struct ieee80211_rx_ba *ba)
++{
++	struct ieee80211_rx_ba_slot *bs = &ba->ba_slot[ba->ba_start %
++	    ba->ba_size];
++	struct mbuf *m = bs->bs_m;
++
++	bs->bs_m = NULL;
++	ba->ba_start = BA_SEQ(ba->ba_start + 1);
++	ba->ba_stamp = getticks();
++	if (m != NULL) {
++		ba->ba_count--;
++		(void)ieee80211_input_frame(ic, m, ni, bs->bs_rssi,
++		    bs->bs_rstamp, true);
++	}
++}
++
++/*
++ * Move the start of the window to "start" and then past every frame that
++ * follows without a gap.
++ */
++static void
++ba_advance(struct ieee80211com *ic, struct ieee80211_node *ni, int tid,
++    int start)
++{
++	struct ieee80211_rx_ba *ba;
++
++	while ((ba = ni->ni_rxba[tid]) != NULL && ba->ba_start != start) {
++		if (ba->ba_count == 0) {
++			ba->ba_start = start;
++			ba->ba_stamp = getticks();
++			break;
++		}
++		ba_step(ic, ni, ba);
++	}
++	while ((ba = ni->ni_rxba[tid]) != NULL &&
++	    ba->ba_slot[ba->ba_start % ba->ba_size].bs_m != NULL)
++		ba_step(ic, ni, ba);
++	if (ba != NULL && ba->ba_count != 0 &&
++	    !callout_pending(&ic->ic_ba_ch))
++		callout_schedule(&ic->ic_ba_ch, MAX(hz / 20, 1));
++}
++
++/*
++ * A frame that belongs to an agreement: keep it or pass it up.  Returns
++ * false if there is no agreement for it.
++ */
++bool
++ieee80211_ba_input(struct ieee80211com *ic, struct mbuf *m,
++    struct ieee80211_node *ni, int rssi, u_int32_t rstamp)
++{
++	const struct ieee80211_qosframe *wh;
++	struct ieee80211_rx_ba *ba;
++	struct ieee80211_rx_ba_slot *bs;
++	int tid, seq;
++
++	if ((ni->ni_flags & IEEE80211_NODE_HT) == 0 ||
++	    m->m_len < (int)sizeof(*wh))
++		return false;
++	wh = mtod(m, const struct ieee80211_qosframe *);
++	if (!ba_peer(ic, ni, wh->i_addr2))
++		return false;
++	/* QoS data to this station, not a Null frame and not a fragment */
++	if ((wh->i_fc[0] & (IEEE80211_FC0_VERSION_MASK |
++	    IEEE80211_FC0_TYPE_MASK | IEEE80211_FC0_SUBTYPE_QOS |
++	    IEEE80211_FC0_SUBTYPE_NODATA)) != (IEEE80211_FC0_VERSION_0 |
++	    IEEE80211_FC0_TYPE_DATA | IEEE80211_FC0_SUBTYPE_QOS) ||
++	    IEEE80211_IS_DSTODS(wh) ||
++	    (wh->i_fc[1] & IEEE80211_FC1_MORE_FRAG) != 0 ||
++	    (wh->i_seq[0] & IEEE80211_SEQ_FRAG_MASK) != 0 ||
++	    !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr))
++		return false;
++	tid = wh->i_qos[0] & IEEE80211_QOS_TID;
++	if (tid >= IEEE80211_BA_NTID || (ba = ni->ni_rxba[tid]) == NULL)
++		return false;
++	seq = (wh->i_seq[0] | wh->i_seq[1] << 8) >> IEEE80211_SEQ_SEQ_SHIFT;
++
++	/*
++	 * The power save bit counts now, not when the frame is passed up:
++	 * by then the station may have fallen asleep.
++	 */
++	ieee80211_input_pwrsave(ic, ni, wh->i_fc[1]);
++	ba = ni->ni_rxba[tid];
++	if (ba == NULL) {
++		m_freem(m);
++		return true;
++	}
++
++	if (BA_BEFORE(seq, ba->ba_start)) {
++		if (++ba->ba_old <= BA_MAX_OLD) {
++			ic->ic_ba_stats.bs_old++;
++			m_freem(m);
++			return true;
++		}
++		/* empty the window and begin again from this frame */
++		ic->ic_ba_stats.bs_restart++;
++		ba_advance(ic, ni, tid, BA_SEQ(ba->ba_start + ba->ba_size));
++		if ((ba = ni->ni_rxba[tid]) == NULL) {
++			m_freem(m);
++			return true;
++		}
++		ba->ba_start = seq;
++	}
++	ba->ba_old = 0;
++
++	/* beyond the window: the station gave up on the oldest frames */
++	if (BA_SEQ(seq - ba->ba_start) >= ba->ba_size) {
++		ic->ic_ba_stats.bs_beyond++;
++		ba_advance(ic, ni, tid, BA_SEQ(seq - ba->ba_size + 1));
++		if ((ba = ni->ni_rxba[tid]) == NULL) {
++			m_freem(m);
++			return true;
++		}
++	}
++
++	bs = &ba->ba_slot[seq % ba->ba_size];
++	if (bs->bs_m != NULL) {
++		ic->ic_ba_stats.bs_dup++;
++		m_freem(m);
++		return true;
++	}
++	if (seq != ba->ba_start) {
++		ic->ic_ba_stats.bs_held++;
++		if (ba->ba_count == 0)
++			ba->ba_stamp = getticks();
++	} else
++		ic->ic_ba_stats.bs_inorder++;
++	bs->bs_m = m;
++	bs->bs_rssi = rssi;
++	bs->bs_rstamp = rstamp;
++	ba->ba_count++;
++	ba_advance(ic, ni, tid, ba->ba_start);
++	return true;
++}
++
++/*
++ * Block Ack Request: the station will not send frames before this number
++ * again.
++ */
++void
++ieee80211_ba_recv_bar(struct ieee80211com *ic, const struct mbuf *m,
++    struct ieee80211_node *ni)
++{
++	const struct ieee80211_frame_bar *bar;
++	struct ieee80211_rx_ba *ba;
++	int tid, start;
++
++	if (m->m_len < (int)sizeof(*bar))
++		return;
++	bar = mtod(m, const struct ieee80211_frame_bar *);
++	if (!ba_peer(ic, ni, bar->i_ta) ||
++	    !IEEE80211_ADDR_EQ(bar->i_ra, ic->ic_myaddr) ||
++	    (bar->i_ctl[0] & IEEE80211_BAR_MULTITID) != 0)
++		return;
++	tid = bar->i_ctl[1] >> 4;
++	start = (bar->i_seq[0] | bar->i_seq[1] << 8) >> IEEE80211_SEQ_SEQ_SHIFT;
++	if (tid >= IEEE80211_BA_NTID || (ba = ni->ni_rxba[tid]) == NULL)
++		return;
++	ic->ic_ba_stats.bs_bar++;
++	if (!BA_BEFORE(start, ba->ba_start))
++		ba_advance(ic, ni, tid, start);
++}
++
++/* End an agreement; the frames that wait are lost. */
++static void
++ba_stop(struct ieee80211_node *ni, int tid)
++{
++	struct ieee80211_rx_ba *ba = ni->ni_rxba[tid];
++	int i;
++
++	if (ba == NULL)
++		return;
++	ni->ni_rxba[tid] = NULL;
++	for (i = 0; i < ba->ba_size; i++)
++		m_freem(ba->ba_slot[i].bs_m);
++	free(ba, M_80211_NODE);
++}
++
++void
++ieee80211_ba_stop_all(struct ieee80211_node *ni)
++{
++	int tid;
++
++	for (tid = 0; tid < IEEE80211_BA_NTID; tid++)
++		ba_stop(ni, tid);
++	if (ni->ni_ic->ic_ba_tx_stop != NULL)
++		ni->ni_ic->ic_ba_tx_stop(ni, -1);
++}
++
++/*
++ * The station gets a new key.  Waiting frames belong to the old one; their
++ * packet numbers would spoil the replay check of the new key.
++ */
++void
++ieee80211_ba_newkey(struct ieee80211_node *ni)
++{
++	struct ieee80211_rx_ba *ba;
++	int i, tid;
++
++	for (tid = 0; tid < IEEE80211_BA_NTID; tid++) {
++		if ((ba = ni->ni_rxba[tid]) == NULL)
++			continue;
++		for (i = 0; i < ba->ba_size; i++) {
++			m_freem(ba->ba_slot[i].bs_m);
++			ba->ba_slot[i].bs_m = NULL;
++		}
++		ba->ba_count = 0;
++	}
++	if (ni->ni_ic->ic_ba_tx_newkey != NULL)
++		ni->ni_ic->ic_ba_tx_newkey(ni);
++}
++
++static void
++ba_addba_req(struct ieee80211com *ic, struct ieee80211_node *ni,
++    const struct ieee80211_action_addba_req *req)
++{
++	struct ieee80211_rx_ba *ba;
++	int params, tid, size, win;
++
++	params = req->ba_params[0] | req->ba_params[1] << 8;
++	tid = (params & IEEE80211_BA_PARAM_TID) >> IEEE80211_BA_PARAM_TID_S;
++	size = params >> IEEE80211_BA_PARAM_SIZE_S;
++
++	if (ic->ic_ba_rxwin == 0 || tid >= IEEE80211_BA_NTID ||
++	    (params & IEEE80211_BA_PARAM_IMMEDIATE) == 0)
++		goto decline;
++	/* the largest power of two within all limits; 0 leaves it to us */
++	if (size == 0 || size > ic->ic_ba_rxwin)
++		size = ic->ic_ba_rxwin;
++	for (win = IEEE80211_BA_MAXWIN; win > size; win /= 2)
++		continue;
++
++	/* a new request replaces the agreement: pass up what waits */
++	if ((ba = ni->ni_rxba[tid]) != NULL) {
++		ba_advance(ic, ni, tid, BA_SEQ(ba->ba_start + ba->ba_size));
++		ba_stop(ni, tid);
++	}
++	if (ni->ni_associd == 0)
++		return;
++	ba = malloc(sizeof(*ba), M_80211_NODE, M_NOWAIT | M_ZERO);
++	if (ba == NULL)
++		goto decline;
++	ba->ba_size = win;
++	ba->ba_start = (req->ba_ssn[0] | req->ba_ssn[1] << 8) >>
++	    IEEE80211_SEQ_SEQ_SHIFT;
++	ba->ba_stamp = getticks();
++	ni->ni_rxba[tid] = ba;
++	ic->ic_ba_stats.bs_agreed++;
++	/* no A-MSDU inside an A-MPDU, no timeout */
++	(void)ieee80211_send_addba_resp(ic, ni, req->ba_dialog,
++	    IEEE80211_STATUS_SUCCESS, IEEE80211_BA_PARAM_IMMEDIATE |
++	    tid << IEEE80211_BA_PARAM_TID_S | win << IEEE80211_BA_PARAM_SIZE_S,
++	    0);
++	return;
++
++decline:
++	ic->ic_ba_stats.bs_declined++;
++	(void)ieee80211_send_addba_resp(ic, ni, req->ba_dialog,
++	    IEEE80211_STATUS_DECLINED, params,
++	    req->ba_timeout[0] | req->ba_timeout[1] << 8);
++}
++
++/*
++ * Block Ack action frames.  Returns false if the frame is something else.
++ */
++bool
++ieee80211_ba_recv_action(struct ieee80211com *ic, const struct mbuf *m,
++    struct ieee80211_node *ni)
++{
++	const struct ieee80211_frame *wh = mtod(m, const struct ieee80211_frame *);
++	const u_int8_t *frm = (const u_int8_t *)(wh + 1);
++	struct ieee80211_rx_ba *ba;
++	int len = m->m_len - (int)sizeof(*wh), params, tid;
++
++	if (len < 2 || !ba_peer(ic, ni, wh->i_addr2) || ni->ni_associd == 0 ||
++	    (ni->ni_flags & IEEE80211_NODE_HT) == 0 ||
++	    !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr) ||
++	    frm[0] != IEEE80211_ACTION_CAT_BA)
++		return false;
++	switch (frm[1]) {
++	case IEEE80211_ACTION_ADDBA_REQ:
++		if (len < (int)sizeof(struct ieee80211_action_addba_req))
++			return false;
++		ba_addba_req(ic, ni,
++		    (const struct ieee80211_action_addba_req *)frm);
++		return true;
++	case IEEE80211_ACTION_ADDBA_RESP: {
++		const struct ieee80211_action_addba_resp *resp =
++		    (const struct ieee80211_action_addba_resp *)frm;
++
++		if (len < (int)sizeof(*resp))
++			return false;
++		params = resp->ba_params[0] | resp->ba_params[1] << 8;
++		if (ic->ic_ba_tx_resp != NULL)
++			ic->ic_ba_tx_resp(ni, (params & IEEE80211_BA_PARAM_TID)
++			    >> IEEE80211_BA_PARAM_TID_S, resp->ba_dialog,
++			    (resp->ba_status[0] | resp->ba_status[1] << 8) != 0
++			    || !(params & IEEE80211_BA_PARAM_IMMEDIATE),
++			    params >> IEEE80211_BA_PARAM_SIZE_S);
++		return true;
++	}
++	case IEEE80211_ACTION_DELBA:
++		if (len < (int)sizeof(struct ieee80211_action_delba))
++			return false;
++		params = frm[2] | frm[3] << 8;
++		tid = params >> IEEE80211_DELBA_TID_S;
++		if ((params & IEEE80211_DELBA_INITIATOR) == 0 &&
++		    ic->ic_ba_tx_stop != NULL)
++			ic->ic_ba_tx_stop(ni, tid);
++		/* only the sender of the data ends this kind of agreement */
++		if ((params & IEEE80211_DELBA_INITIATOR) == 0 ||
++		    tid >= IEEE80211_BA_NTID ||
++		    (ba = ni->ni_rxba[tid]) == NULL)
++			return true;
++		ba_advance(ic, ni, tid, BA_SEQ(ba->ba_start + ba->ba_size));
++		ba_stop(ni, tid);
++		return true;
++	}
++	return false;
++}
++
++/* Give up on frames that are missing for too long. */
++static void
++ba_age_node(void *arg, struct ieee80211_node *ni)
++{
++	struct ieee80211com *ic = arg;
++	struct ieee80211_rx_ba *ba;
++	int i, tid;
++
++	for (tid = 0; tid < IEEE80211_BA_NTID; tid++) {
++		ba = ni->ni_rxba[tid];
++		if (ba == NULL || ba->ba_count == 0)
++			continue;
++		if (getticks() - ba->ba_stamp >= BA_GAP_TICKS) {
++			ic->ic_ba_stats.bs_gap++;
++			for (i = 0; ba->ba_slot[(ba->ba_start + i) %
++			    ba->ba_size].bs_m == NULL; i++)
++				continue;
++			ba_advance(ic, ni, tid, BA_SEQ(ba->ba_start + i));
++		} else if (!callout_pending(&ic->ic_ba_ch))
++			callout_schedule(&ic->ic_ba_ch, MAX(hz / 20, 1));
++	}
++}
++
++static void
++ba_age(void *arg)
++{
++	struct ieee80211com *ic = arg;
++	int s = splnet();
++
++	if (ic->ic_opmode == IEEE80211_M_STA) {
++		struct ieee80211_node *ni = ieee80211_ref_node(ic->ic_bss);
++
++		ba_age_node(ic, ni);
++		ieee80211_free_node(ni);
++	} else
++		ieee80211_iterate_nodes(&ic->ic_sta, ba_age_node, ic);
++	splx(s);
++}
++
++void
++ieee80211_ht_attach(struct ieee80211com *ic)
++{
++	callout_init(&ic->ic_ba_ch, 0);
++	callout_setfunc(&ic->ic_ba_ch, ba_age, ic);
++}
++
++void
++ieee80211_ht_detach(struct ieee80211com *ic)
++{
++	callout_halt(&ic->ic_ba_ch, NULL);
++	callout_destroy(&ic->ic_ba_ch);
++}
+diff --git a/sys/net80211/ieee80211_input.c b/sys/net80211/ieee80211_input.c
+index df94a3919..020998cca 100644
+--- a/sys/net80211/ieee80211_input.c
++++ b/sys/net80211/ieee80211_input.c
+@@ -150,20 +150,162 @@ static void ieee80211_update_adhoc_node(struct ieee80211com *,
+ 
+ /* -------------------------------------------------------------------------- */
+ 
++/*
++ * May this MSDU (now an Ethernet frame) be passed up?  Returns 0, or -1
++ * if the port is not authorized, or 1 if the frame should have been
++ * encrypted.
++ */
++static int
++ieee80211_msdu_check(struct ieee80211com *ic, struct ieee80211_node *ni,
++    const struct mbuf *m, bool encrypted)
++{
++	const struct ether_header *eh = mtod(m, const struct ether_header *);
++
++	if (!ieee80211_node_is_authorized(ni)) {
++		/*
++		 * Deny any non-PAE frames received prior to
++		 * authorization.  For open/shared-key
++		 * authentication the port is mark authorized
++		 * after authentication completes.  For 802.1x
++		 * the port is not marked authorized by the
++		 * authenticator until the handshake has completed.
++		 */
++		if (eh->ether_type != htons(ETHERTYPE_PAE)) {
++			IEEE80211_DISCARD_MAC(ic, IEEE80211_MSG_INPUT,
++			    eh->ether_shost, "data",
++			    "unauthorized port: ether type 0x%x len %u",
++			    eh->ether_type, m->m_pkthdr.len);
++			ic->ic_stats.is_rx_unauth++;
++			IEEE80211_NODE_STAT(ni, rx_unauth);
++			return -1;
++		}
++	} else {
++		/*
++		 * When denying unencrypted frames, discard
++		 * any non-PAE frames received without encryption.
++		 */
++		if ((ic->ic_flags & IEEE80211_F_DROPUNENC) &&
++		    !encrypted && eh->ether_type != htons(ETHERTYPE_PAE)) {
++			/*
++			 * Drop unencrypted frames.
++			 */
++			ic->ic_stats.is_rx_unencrypted++;
++			IEEE80211_NODE_STAT(ni, rx_unencrypted);
++			return 1;
++		}
++	}
++	return 0;
++}
++
++/*
++ * 802.11n: split an A-MSDU, each part of which has its own destination,
++ * source, length and LLC header.  Frees the mbuf.
++ */
++static void
++ieee80211_input_amsdu(struct ieee80211com *ic, struct ieee80211_node *ni,
++    struct mbuf *m, int hdrspace, bool encrypted)
++{
++	static const u_int8_t snap[6] = { LLC_SNAP_LSAP, LLC_SNAP_LSAP, LLC_UI,
++	    0, 0, 0 };
++	struct ifnet *ifp = ic->ic_ifp;
++	struct ether_header eh;
++	struct mbuf *n;
++	u_int8_t llc[8];
++	int off, left, len, strip;
++
++	left = m->m_pkthdr.len - hdrspace;
++	for (off = hdrspace; left > (int)sizeof(eh) + (int)sizeof(llc);
++	    off += len, left -= len) {
++		m_copydata(m, off, sizeof(eh), &eh);
++		len = ntohs(eh.ether_type);
++		/*
++		 * The A-MSDU bit is not authenticated.  A normal frame with
++		 * the bit set by somebody else starts with an LLC header
++		 * where the first destination address should be.
++		 */
++		if (len < (int)sizeof(llc) ||
++		    len > left - (int)sizeof(eh) ||
++		    memcmp(eh.ether_dhost, snap, sizeof(snap)) == 0 ||
++		    (ic->ic_opmode == IEEE80211_M_HOSTAP &&
++		    !IEEE80211_ADDR_EQ(eh.ether_shost, ni->ni_macaddr))) {
++			ic->ic_stats.is_rx_decap++;
++			IEEE80211_NODE_STAT(ni, rx_decap);
++			if_statinc(ifp, if_ierrors);
++			break;
++		}
++		m_copydata(m, off + sizeof(eh), sizeof(llc), llc);
++		strip = 0;
++		if (memcmp(llc, snap, sizeof(snap)) == 0) {
++			memcpy(&eh.ether_type, llc + sizeof(snap), 2);
++			strip = sizeof(llc);
++		}
++
++		n = NULL;
++		if (len - strip <= MCLBYTES - (int)sizeof(eh) - 2) {
++			MGETHDR(n, M_DONTWAIT, MT_DATA);
++			if (n != NULL &&
++			    2 + (int)sizeof(eh) + len - strip > MHLEN) {
++				MCLGET(n, M_DONTWAIT);
++				if ((n->m_flags & M_EXT) == 0) {
++					m_freem(n);
++					n = NULL;
++				}
++			}
++		}
++		if (n == NULL)
++			if_statinc(ifp, if_ierrors);
++		else {
++			n->m_data += 2;		/* align the IP header */
++			memcpy(mtod(n, void *), &eh, sizeof(eh));
++			m_copydata(m, off + sizeof(eh) + strip, len - strip,
++			    mtod(n, char *) + sizeof(eh));
++			n->m_len = n->m_pkthdr.len = sizeof(eh) + len - strip;
++			m_set_rcvif(n, ifp);
++			if (ieee80211_msdu_check(ic, ni, n, encrypted) != 0)
++				m_freem(n);
++			else {
++				if_statinc(ifp, if_ipackets);
++				IEEE80211_NODE_STAT(ni, rx_data);
++				IEEE80211_NODE_STAT_ADD(ni, rx_bytes,
++				    n->m_pkthdr.len);
++				ieee80211_deliver_data(ic, ni, n);
++			}
++		}
++		/* all parts but the last are padded to four bytes */
++		len = roundup(sizeof(eh) + len, 4);
++	}
++	m_freem(m);
++}
++
++/*
++ * Check for power save state change.
++ */
++void
++ieee80211_input_pwrsave(struct ieee80211com *ic, struct ieee80211_node *ni,
++    u_int8_t fc1)
++{
++#ifndef IEEE80211_NO_HOSTAP
++	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ni->ni_associd != 0 &&
++	    ((fc1 & IEEE80211_FC1_PWR_MGT) ^
++	    (ni->ni_flags & IEEE80211_NODE_PWR_MGT)))
++		ieee80211_node_pwrsave(ni, fc1 & IEEE80211_FC1_PWR_MGT);
++#endif
++}
++
+ /*
+  * Input code for a DATA frame.
+  */
+ static int
+ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
+-    struct ieee80211_node *ni)
++    struct ieee80211_node *ni, bool ba)
+ {
+ 	struct ifnet *ifp = ic->ic_ifp;
+ 	struct ieee80211_key *key;
+ 	struct ieee80211_frame *wh;
+ 	u_int8_t dir, subtype;
+-	struct ether_header *eh;
+ 	struct mbuf *m = *mp;
+-	int hdrspace;
++	int hdrspace, error;
++	bool amsdu;
+ 
+ 	wh = mtod(m, struct ieee80211_frame *);
+ 	dir = wh->i_fc[1] & IEEE80211_FC1_DIR_MASK;
+@@ -244,10 +386,8 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
+ 		/*
+ 		 * Check for power save state change.
+ 		 */
+-		if (((wh->i_fc[1] & IEEE80211_FC1_PWR_MGT) ^
+-		    (ni->ni_flags & IEEE80211_NODE_PWR_MGT)))
+-			ieee80211_node_pwrsave(ni,
+-				wh->i_fc[1] & IEEE80211_FC1_PWR_MGT);
++		if (!ba)	/* else ieee80211_ba_input() did it */
++			ieee80211_input_pwrsave(ic, ni, wh->i_fc[1]);
+ #endif /* !IEEE80211_NO_HOSTAP */
+ 		break;
+ 
+@@ -256,6 +396,10 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
+ 		goto out;
+ 	}
+ 
++	/* Null and QoS Null frames only carry the power save bit. */
++	if (subtype & IEEE80211_FC0_SUBTYPE_NODATA)
++		goto out;
++
+ 	/*
+ 	 * Handle privacy requirements.  Note that we
+ 	 * must not be preempted from here until after
+@@ -311,6 +455,17 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
+ 	/* copy to listener after decrypt */
+ 	bpf_mtap3(ic->ic_rawbpf, m, BPF_D_IN);
+ 
++	/* NB: only the three-address header reaches this point */
++	wh = mtod(m, struct ieee80211_frame *);
++	amsdu = ieee80211_has_qos(wh) && dir != IEEE80211_FC1_DIR_DSTODS &&
++	    (((struct ieee80211_qosframe *)wh)->i_qos[0] &
++	    IEEE80211_QOS_AMSDU) != 0;
++	if (amsdu) {
++		ieee80211_input_amsdu(ic, ni, m, hdrspace, key != NULL);
++		*mp = NULL;
++		return 0;
++	}
++
+ 	/*
+ 	 * Finally, strip the 802.11 header.
+ 	 */
+@@ -326,40 +481,11 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
+ 		goto err;
+ 	}
+ 
+-	eh = mtod(m, struct ether_header *);
+-	if (!ieee80211_node_is_authorized(ni)) {
+-		/*
+-		 * Deny any non-PAE frames received prior to
+-		 * authorization.  For open/shared-key
+-		 * authentication the port is mark authorized
+-		 * after authentication completes.  For 802.1x
+-		 * the port is not marked authorized by the
+-		 * authenticator until the handshake has completed.
+-		 */
+-		if (eh->ether_type != htons(ETHERTYPE_PAE)) {
+-			IEEE80211_DISCARD_MAC(ic, IEEE80211_MSG_INPUT,
+-			    eh->ether_shost, "data",
+-			    "unauthorized port: ether type 0x%x len %u",
+-			    eh->ether_type, m->m_pkthdr.len);
+-			ic->ic_stats.is_rx_unauth++;
+-			IEEE80211_NODE_STAT(ni, rx_unauth);
+-			goto err;
+-		}
+-	} else {
+-		/*
+-		 * When denying unencrypted frames, discard
+-		 * any non-PAE frames received without encryption.
+-		 */
+-		if ((ic->ic_flags & IEEE80211_F_DROPUNENC) &&
+-		    key == NULL && eh->ether_type != htons(ETHERTYPE_PAE)) {
+-			/*
+-			 * Drop unencrypted frames.
+-			 */
+-			ic->ic_stats.is_rx_unencrypted++;
+-			IEEE80211_NODE_STAT(ni, rx_unencrypted);
+-			goto out;
+-		}
+-	}
++	error = ieee80211_msdu_check(ic, ni, m, key != NULL);
++	if (error < 0)
++		goto err;
++	if (error > 0)
++		goto out;
+ 
+ 	if_statinc(ifp, if_ipackets);
+ 	IEEE80211_NODE_STAT(ni, rx_data);
+@@ -476,6 +602,10 @@ ieee80211_input_control(struct ieee80211com *ic, struct mbuf *m,
+ 	IEEE80211_NODE_STAT(ni, rx_ctrl);
+ 	ic->ic_stats.is_rx_ctl++;
+ 
++	if (ic->ic_opmode == IEEE80211_M_STA &&
++	    (mtod(m, struct ieee80211_frame *)->i_fc[0] &
++	    IEEE80211_FC0_SUBTYPE_MASK) == IEEE80211_FC0_SUBTYPE_BAR)
++		ieee80211_ba_recv_bar(ic, m, ni);
+ #ifndef IEEE80211_NO_HOSTAP
+ 	if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
+ 		struct ieee80211_frame *wh;
+@@ -488,6 +618,9 @@ ieee80211_input_control(struct ieee80211com *ic, struct mbuf *m,
+ 		case IEEE80211_FC0_SUBTYPE_PS_POLL:
+ 			ieee80211_recv_pspoll(ic, ni, m);
+ 			break;
++		case IEEE80211_FC0_SUBTYPE_BAR:
++			ieee80211_ba_recv_bar(ic, m, ni);
++			break;
+ 		}
+ 	}
+ #endif
+@@ -509,6 +642,22 @@ int
+ ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
+ 	struct ieee80211_node *ni, int rssi, u_int32_t rstamp)
+ {
++
++	if (ic->ic_opmode != IEEE80211_M_MONITOR &&
++	    ieee80211_ba_input(ic, m, ni, rssi, rstamp))
++		return IEEE80211_FC0_TYPE_DATA;
++	return ieee80211_input_frame(ic, m, ni, rssi, rstamp, false);
++}
++
++/*
++ * The same for one frame in its turn.  "ba" is true if the frame went
++ * through the reordering buffer of a Block Ack agreement, which already
++ * dropped duplicates.
++ */
++int
++ieee80211_input_frame(struct ieee80211com *ic, struct mbuf *m,
++	struct ieee80211_node *ni, int rssi, u_int32_t rstamp, bool ba)
++{
+ #define	SEQ_LEQ(a,b)	((int)((a)-(b)) <= 0)
+ #define	HAS_SEQ(type)	((type & 0x4) == 0)
+ 	struct ifnet *ifp = ic->ic_ifp;
+@@ -661,7 +810,15 @@ ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
+ 		ni->ni_rssi = rssi;
+ 		ni->ni_rstamp = rstamp;
+ 
+-		if (HAS_SEQ(type) && (ic->ic_opmode != IEEE80211_M_STA ||
++		/*
++		 * The sequence number of a QoS Null frame means nothing and
++		 * must not enter the check for duplicates.
++		 */
++		if (HAS_SEQ(type) &&
++		    (type != IEEE80211_FC0_TYPE_DATA ||
++		    (wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) !=
++		    IEEE80211_FC0_SUBTYPE_QOS_NULL) &&
++		    (ic->ic_opmode != IEEE80211_M_STA ||
+ 		    !IEEE80211_IS_MULTICAST(wh->i_addr1))) {
+ 			u_int8_t tid, retry;
+ 			u_int16_t rxno, orxno;
+@@ -692,7 +849,7 @@ ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
+ 			rxno = rxseq >> IEEE80211_SEQ_SEQ_SHIFT;
+ 			orxno = ni->ni_rxseqs[tid] >> IEEE80211_SEQ_SEQ_SHIFT;
+ 
+-			if (retry && (
++			if (retry && !ba && (
+ 			    (orxno == 4095 && rxno == orxno) ||
+ 			    (orxno != 4095 &&
+ 			     SEQ_LEQ(rxseq, ni->ni_rxseqs[tid]))
+@@ -717,7 +874,7 @@ ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
+ 
+ 	switch (type) {
+ 	case IEEE80211_FC0_TYPE_DATA:
+-		ret = ieee80211_input_data(ic, &m, ni);
++		ret = ieee80211_input_data(ic, &m, ni, ba);
+ 		if (ret == -1) {
+ 			goto out;
+ 		}
+@@ -2529,7 +2686,7 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
+ {
+ 	struct ieee80211_frame *wh;
+ 	u_int8_t *frm, *efrm;
+-	u_int8_t *ssid, *rates, *xrates, *wpa, *wme;
++	u_int8_t *ssid, *rates, *xrates, *wpa, *wme, *htcap;
+ 	int reassoc, resp;
+ 	u_int8_t rate;
+ 	IEEE80211_DEBUGVAR(char ebuf[3 * ETHER_ADDR_LEN]);
+@@ -2581,7 +2738,7 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
+ 	if (reassoc)
+ 		frm += 6;	/* ignore current AP info */
+ 
+-	ssid = rates = xrates = wpa = wme = NULL;
++	ssid = rates = xrates = wpa = wme = htcap = NULL;
+ 	while (frm + 1 < efrm) {
+ 		IEEE80211_VERIFY_LENGTH(efrm - frm, frm[1] + 2);
+ 
+@@ -2599,6 +2756,10 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
+ 		case IEEE80211_ELEMID_RSN:
+ 			wpa = frm;
+ 			break;
++		case IEEE80211_ELEMID_HTCAP:
++			if (frm[1] >= sizeof(struct ieee80211_ie_htcap) - 2)
++				htcap = frm;
++			break;
+ 		case IEEE80211_ELEMID_VENDOR:
+ 			if (iswpaoui(frm))
+ 				wpa = frm;
+@@ -2761,6 +2922,24 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
+ 		ni->ni_flags &= ~IEEE80211_NODE_QOS;
+ 	}
+ 
++	/*
++	 * 802.11n needs QoS, and with encryption it needs CCMP.
++	 */
++	ni->ni_flags &= ~IEEE80211_NODE_HT;
++	ieee80211_ba_stop_all(ni);
++	if (htcap != NULL && wme != NULL && ieee80211_ht_enabled(ic) &&
++	    ((ic->ic_flags & IEEE80211_F_PRIVACY) == 0 || (wpa != NULL &&
++	    rsn.rsn_ucastcipher == IEEE80211_CIPHER_AES_CCM))) {
++		const struct ieee80211_ie_htcap *hc =
++		    (const struct ieee80211_ie_htcap *)htcap;
++
++		ni->ni_htcaps = hc->hc_cap[0] | hc->hc_cap[1] << 8;
++		ni->ni_ampdu_param = hc->hc_ampdu;
++		memcpy(ni->ni_rxmcs, hc->hc_mcs, sizeof(ni->ni_rxmcs));
++		if (ni->ni_rxmcs[0] != 0)
++			ni->ni_flags |= IEEE80211_NODE_HT;
++	}
++
+ 	ieee80211_node_join(ic, ni, resp);
+ }
+ 
+@@ -2772,7 +2951,7 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
+ {
+ 	struct ieee80211_frame *wh;
+ 	u_int8_t *frm, *efrm;
+-	u_int8_t *rates, *xrates, *wme;
++	u_int8_t *rates, *xrates, *wme, *htcap;
+ 	u_int8_t rate;
+ 	IEEE80211_DEBUGVAR(char ebuf[3 * ETHER_ADDR_LEN]);
+ 	u_int16_t capinfo, associd;
+@@ -2816,7 +2995,7 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
+ 	associd = le16toh(*(u_int16_t *)frm);
+ 	frm += 2;
+ 
+-	rates = xrates = wme = NULL;
++	rates = xrates = wme = htcap = NULL;
+ 	while (frm + 1 < efrm) {
+ 		IEEE80211_VERIFY_LENGTH(efrm - frm, frm[1] + 2);
+ 
+@@ -2827,6 +3006,10 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
+ 		case IEEE80211_ELEMID_XRATES:
+ 			xrates = frm;
+ 			break;
++		case IEEE80211_ELEMID_HTCAP:
++			if (frm[1] == sizeof(struct ieee80211_ie_htcap) - 2)
++				htcap = frm;
++			break;
+ 		case IEEE80211_ELEMID_VENDOR:
+ 			if (iswmeoui(frm))
+ 				wme = frm;
+@@ -2864,6 +3047,21 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
+ 		ni->ni_flags &= ~IEEE80211_NODE_QOS;
+ 	}
+ 
++	/* nothing is left of the agreements of a previous association */
++	ni->ni_flags &= ~IEEE80211_NODE_HT;
++	ieee80211_ba_stop_all(ni);
++	if (htcap != NULL && (ni->ni_flags & IEEE80211_NODE_QOS) != 0 &&
++	    ieee80211_ht_sta(ic)) {
++		const struct ieee80211_ie_htcap *hc =
++		    (const struct ieee80211_ie_htcap *)htcap;
++
++		ni->ni_htcaps = hc->hc_cap[0] | hc->hc_cap[1] << 8;
++		ni->ni_ampdu_param = hc->hc_ampdu;
++		memcpy(ni->ni_rxmcs, hc->hc_mcs, sizeof(ni->ni_rxmcs));
++		if (ni->ni_rxmcs[0] != 0)
++			ni->ni_flags |= IEEE80211_NODE_HT;
++	}
++
+ 	/*
+ 	 * Configure state now that we are associated.
+ 	 *
+@@ -3065,6 +3263,11 @@ ieee80211_recv_mgmt(struct ieee80211com *ic, struct mbuf *m0,
+ 		ieee80211_recv_mgmt_disassoc(ic, m0, ni, subtype, rssi, rstamp);
+ 		return;
+ 
++	case IEEE80211_FC0_SUBTYPE_ACTION:
++		if (!ieee80211_ba_recv_action(ic, m0, ni))
++			ic->ic_stats.is_rx_mgtdiscard++;
++		return;
++
+ 	default:
+ 		IEEE80211_DISCARD(ic, IEEE80211_MSG_ANY,
+ 		     wh, "mgt", "subtype 0x%x not handled", subtype);
+diff --git a/sys/net80211/ieee80211_ioctl.c b/sys/net80211/ieee80211_ioctl.c
+index 0eec0bce8..b8c1b758a 100644
+--- a/sys/net80211/ieee80211_ioctl.c
++++ b/sys/net80211/ieee80211_ioctl.c
+@@ -1658,6 +1658,8 @@ ieee80211_ioctl_setkey(struct ieee80211com *ic, struct ieee80211req *ireq)
+ 	}
+ 	error = 0;
+ 	ieee80211_key_update_begin(ic);
++	if (ni != NULL)
++		ieee80211_ba_newkey(ni);
+ 	if (ieee80211_crypto_newkey(ic, ik.ik_type, ik.ik_flags, wk)) {
+ 		wk->wk_keylen = ik.ik_keylen;
+ 		/* NB: MIC presence is implied by cipher type */
+@@ -2425,6 +2427,16 @@ ieee80211_ioctl_set80211(struct ieee80211com *ic, u_long cmd,
+ 	case IEEE80211_IOC_SCAN_REQ:
+ 		if (ic->ic_opmode == IEEE80211_M_HOSTAP)	/* XXX ignore */
+ 			break;
++		/*
++		 * wpa_supplicant is in charge and the station associated: a
++		 * scan would end that.  Answer with what is known already.
++		 */
++		if (ic->ic_opmode == IEEE80211_M_STA &&
++		    ic->ic_state == IEEE80211_S_RUN &&
++		    ic->ic_roaming == IEEE80211_ROAMING_MANUAL) {
++			ieee80211_notify_scan_done(ic);
++			break;
++		}
+ 		error = ieee80211_setupscan(ic, ic->ic_chan_avail);
+ 		if (error == 0)		/* XXX background scan */
+ 			error = ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+diff --git a/sys/net80211/ieee80211_node.c b/sys/net80211/ieee80211_node.c
+index bd5f13307..4a91ab4af 100644
+--- a/sys/net80211/ieee80211_node.c
++++ b/sys/net80211/ieee80211_node.c
+@@ -1008,6 +1008,7 @@ node_cleanup(struct ieee80211_node *ni)
+ 	 * Must be careful here to remove any key map entry w/o a LOR.
+ 	 */
+ 	ieee80211_node_delucastkey(ni);
++	ieee80211_ba_stop_all(ni);
+ #undef N
+ }
+ 
+@@ -1400,6 +1401,8 @@ ieee80211_add_neighbor(struct ieee80211com *ic,
+ 
+ #define	IS_CTL(wh) \
+ 	((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_CTL)
++#define	IS_BAR(wh) \
++	((wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) == IEEE80211_FC0_SUBTYPE_BAR)
+ #define	IS_PSPOLL(wh) \
+ 	((wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) == IEEE80211_FC0_SUBTYPE_PS_POLL)
+ /*
+@@ -1433,7 +1436,7 @@ ieee80211_find_rxnode(struct ieee80211com *ic,
+ 	/* XXX check ic_bss first in station mode */
+ 	/* XXX 4-address frames? */
+ 	IEEE80211_NODE_LOCK(nt);
+-	if (IS_CTL(wh) && !IS_PSPOLL(wh) /*&& !IS_RTS(ah)*/)
++	if (IS_CTL(wh) && !IS_PSPOLL(wh) && !IS_BAR(wh) /*&& !IS_RTS(ah)*/)
+ 		ni = _ieee80211_find_node(nt, wh->i_addr1);
+ 	else
+ 		ni = _ieee80211_find_node(nt, wh->i_addr2);
+@@ -1480,7 +1483,7 @@ ieee80211_find_rxnode_withkey(struct ieee80211com *ic,
+ 		ni = NULL;
+ 	}
+ 	if (ni == NULL) {
+-		if (IS_CTL(wh) && !IS_PSPOLL(wh) /*&& !IS_RTS(ah)*/)
++		if (IS_CTL(wh) && !IS_PSPOLL(wh) && !IS_BAR(wh) /*&& !IS_RTS(ah)*/)
+ 			ni = _ieee80211_find_node(nt, wh->i_addr1);
+ 		else
+ 			ni = _ieee80211_find_node(nt, wh->i_addr2);
+@@ -1510,6 +1513,7 @@ ieee80211_find_rxnode_withkey(struct ieee80211com *ic,
+ 	return ni;
+ }
+ #undef IS_PSPOLL
++#undef IS_BAR
+ #undef IS_CTL
+ 
+ /*
+diff --git a/sys/net80211/ieee80211_node.h b/sys/net80211/ieee80211_node.h
+index 6f34355d2..7593b32cf 100644
+--- a/sys/net80211/ieee80211_node.h
++++ b/sys/net80211/ieee80211_node.h
+@@ -83,6 +83,10 @@ struct ieee80211_rsnparms {
+ 
+ struct ieee80211_node_table;
+ struct ieee80211com;
++struct ieee80211_rx_ba;
++
++#define	IEEE80211_BA_NTID	8	/* TIDs that can have A-MPDUs */
++#define	IEEE80211_BA_MAXWIN	64
+ 
+ /*
+  * Node specific information.  Note that drivers are expected
+@@ -105,13 +109,19 @@ struct ieee80211_node {
+ /* NB: this must have the same value as IEEE80211_FC1_PWR_MGT */
+ #define	IEEE80211_NODE_PWR_MGT	0x0010		/* power save mode enabled */
+ #define	IEEE80211_NODE_AREF	0x0020		/* authentication ref held */
++#define	IEEE80211_NODE_HT	0x0040		/* 802.11n negotiated */
+ 	u_int16_t		ni_associd;	/* assoc response */
+ 	u_int16_t		ni_txpower;	/* current transmit power */
+ 	u_int16_t		ni_vlan;	/* vlan tag */
+ 	u_int32_t		*ni_challenge;	/* shared-key challenge */
+ 	u_int8_t		*ni_wpa_ie;	/* captured WPA/RSN ie */
+ 	u_int8_t		*ni_wme_ie;	/* captured WME ie */
++	u_int16_t		ni_htcaps;	/* 11n: IEEE80211_HTCAP_* */
++	u_int8_t		ni_ampdu_param;	/* 11n: IEEE80211_AMPDU_PARAM_* */
++	u_int8_t		ni_rxmcs[10];	/* 11n: MCS it can receive */
++	struct ieee80211_rx_ba	*ni_rxba[IEEE80211_BA_NTID]; /* 11n */
+ 	u_int16_t		ni_txseqs[17];	/* tx seq per-tid */
++#define	IEEE80211_NONQOS_TID	16	/* management and non-QoS frames */
+ 	u_int16_t		ni_rxseqs[17];	/* rx seq previous per-tid*/
+ 	u_int32_t		ni_rxfragstamp;	/* time stamp of last rx frag */
+ 	struct mbuf		*ni_rxfrag[3];	/* rx frag reassembly */
+diff --git a/sys/net80211/ieee80211_output.c b/sys/net80211/ieee80211_output.c
+index 6c44c29ec..8eb4a0d0c 100644
+--- a/sys/net80211/ieee80211_output.c
++++ b/sys/net80211/ieee80211_output.c
+@@ -151,8 +151,9 @@ ieee80211_send_setup(struct ieee80211com *ic,
+ 	*(u_int16_t *)&wh->i_dur[0] = 0;
+ 	/* NB: use non-QoS tid */
+ 	*(u_int16_t *)&wh->i_seq[0] =
+-	    htole16(ni->ni_txseqs[0] << IEEE80211_SEQ_SEQ_SHIFT);
+-	ni->ni_txseqs[0]++;
++	    htole16(ni->ni_txseqs[IEEE80211_NONQOS_TID] <<
++	    IEEE80211_SEQ_SEQ_SHIFT);
++	ni->ni_txseqs[IEEE80211_NONQOS_TID]++;
+ #undef WH4
+ }
+ 
+@@ -670,8 +671,9 @@ ieee80211_encap(struct ieee80211com *ic, struct mbuf *m,
+ 		ni->ni_txseqs[tid]++;
+ 	} else {
+ 		*(u_int16_t *)wh->i_seq =
+-		    htole16(ni->ni_txseqs[0] << IEEE80211_SEQ_SEQ_SHIFT);
+-		ni->ni_txseqs[0]++;
++		    htole16(ni->ni_txseqs[IEEE80211_NONQOS_TID] <<
++		    IEEE80211_SEQ_SEQ_SHIFT);
++		ni->ni_txseqs[IEEE80211_NONQOS_TID]++;
+ 	}
+ 
+ 	/* check if xmit fragmentation is required */
+@@ -1402,6 +1404,177 @@ ieee80211_send_probereq(struct ieee80211_node *ni,
+ 	return 0;
+ }
+ 
++/*
++ * Add the HT Capabilities element.
++ */
++static u_int8_t *
++ieee80211_add_htcap(u_int8_t *frm, struct ieee80211com *ic)
++{
++	struct ieee80211_ie_htcap *hc = (struct ieee80211_ie_htcap *)frm;
++
++	memset(hc, 0, sizeof(*hc));
++	hc->hc_id = IEEE80211_ELEMID_HTCAP;
++	hc->hc_len = sizeof(*hc) - 2;
++	hc->hc_cap[0] = ic->ic_htcaps & 0xff;
++	hc->hc_cap[1] = ic->ic_htcaps >> 8;
++	hc->hc_ampdu = ic->ic_ampdu_params;
++	memcpy(hc->hc_mcs, ic->ic_sup_mcs, sizeof(ic->ic_sup_mcs));
++	return frm + sizeof(*hc);
++}
++
++/*
++ * Do we join as an 802.11n station?  Not with WEP or TKIP, which the standard
++ * forbids there: the RSN element of the supplicant must ask for CCMP.
++ */
++bool
++ieee80211_ht_sta(const struct ieee80211com *ic)
++{
++	static const u_int8_t ccmp[4] = { 0x00, 0x0f, 0xac, 0x04 };
++	const u_int8_t *ie = ic->ic_opt_ie;
++
++	if (!ieee80211_ht_enabled(ic) || ic->ic_opmode != IEEE80211_M_STA)
++		return false;
++	if ((ic->ic_flags & IEEE80211_F_PRIVACY) == 0)
++		return true;
++	/* id, length, version, group cipher, number of ciphers, first one */
++	return ie != NULL && ic->ic_opt_ie_len >= 14 &&
++	    ie[0] == IEEE80211_ELEMID_RSN && ie[1] >= 12 &&
++	    ie[8] == 1 && ie[9] == 0 && memcmp(ie + 10, ccmp, 4) == 0;
++}
++
++/*
++ * Add the HT Operation element: 20 MHz, and always the protection for
++ * a BSS that also has older stations, because the beacon is not rebuilt
++ * when one comes or goes.
++ */
++static u_int8_t *
++ieee80211_add_htop(u_int8_t *frm, struct ieee80211com *ic,
++    struct ieee80211_channel *c)
++{
++	struct ieee80211_ie_htop *ho = (struct ieee80211_ie_htop *)frm;
++
++	memset(ho, 0, sizeof(*ho));
++	ho->ho_id = IEEE80211_ELEMID_HTINFO;
++	ho->ho_len = sizeof(*ho) - 2;
++	ho->ho_chan = ieee80211_chan2ieee(ic, c);
++	ho->ho_op[1] = IEEE80211_HTOP1_PROT_MIXED | IEEE80211_HTOP1_NONGF;
++	return frm + sizeof(*ho);
++}
++
++#define	IEEE80211_HT_IELEN	(sizeof(struct ieee80211_ie_htcap) + \
++				 sizeof(struct ieee80211_ie_htop))
++
++/*
++ * Answer a request for a Block Ack agreement.
++ */
++int
++ieee80211_send_addba_resp(struct ieee80211com *ic, struct ieee80211_node *ni,
++    int dialog, int status, int params, int timeout)
++{
++	struct ieee80211_action_addba_resp *ba;
++	struct mbuf *m;
++	u_int8_t *frm;
++	int error;
++
++	m = ieee80211_getmgtframe(&frm, sizeof(*ba));
++	if (m == NULL) {
++		ic->ic_stats.is_tx_nobuf++;
++		return ENOMEM;
++	}
++	ba = (struct ieee80211_action_addba_resp *)frm;
++	ba->ba_category = IEEE80211_ACTION_CAT_BA;
++	ba->ba_action = IEEE80211_ACTION_ADDBA_RESP;
++	ba->ba_dialog = dialog;
++	ba->ba_status[0] = status & 0xff;
++	ba->ba_status[1] = status >> 8;
++	ba->ba_params[0] = params & 0xff;
++	ba->ba_params[1] = params >> 8;
++	ba->ba_timeout[0] = timeout & 0xff;
++	ba->ba_timeout[1] = timeout >> 8;
++	m->m_pkthdr.len = m->m_len = sizeof(*ba);
++
++	ieee80211_ref_node(ni);
++	error = ieee80211_mgmt_output(ic, ni, m,
++	    IEEE80211_FC0_SUBTYPE_ACTION, 0);
++	if (error != 0)
++		ieee80211_free_node(ni);
++	return error;
++}
++
++/*
++ * Ask a station for a Block Ack agreement for what we send to it.
++ */
++int
++ieee80211_send_addba_req(struct ieee80211com *ic, struct ieee80211_node *ni,
++    int dialog, int tid, int win, int ssn)
++{
++	struct ieee80211_action_addba_req *ba;
++	struct mbuf *m;
++	u_int8_t *frm;
++	int error;
++	const int params = IEEE80211_BA_PARAM_IMMEDIATE |
++	    tid << IEEE80211_BA_PARAM_TID_S | win << IEEE80211_BA_PARAM_SIZE_S;
++
++	m = ieee80211_getmgtframe(&frm, sizeof(*ba));
++	if (m == NULL) {
++		ic->ic_stats.is_tx_nobuf++;
++		return ENOMEM;
++	}
++	ba = (struct ieee80211_action_addba_req *)frm;
++	memset(ba, 0, sizeof(*ba));
++	ba->ba_category = IEEE80211_ACTION_CAT_BA;
++	ba->ba_action = IEEE80211_ACTION_ADDBA_REQ;
++	ba->ba_dialog = dialog;
++	ba->ba_params[0] = params & 0xff;
++	ba->ba_params[1] = params >> 8;
++	ba->ba_ssn[0] = (ssn << IEEE80211_SEQ_SEQ_SHIFT) & 0xff;
++	ba->ba_ssn[1] = (ssn << IEEE80211_SEQ_SEQ_SHIFT) >> 8;
++	m->m_pkthdr.len = m->m_len = sizeof(*ba);
++
++	ieee80211_ref_node(ni);
++	error = ieee80211_mgmt_output(ic, ni, m,
++	    IEEE80211_FC0_SUBTYPE_ACTION, 0);
++	if (error != 0)
++		ieee80211_free_node(ni);
++	return error;
++}
++
++/*
++ * End the agreement for what we send to a station.
++ */
++int
++ieee80211_send_delba(struct ieee80211com *ic, struct ieee80211_node *ni,
++    int tid, int reason)
++{
++	struct ieee80211_action_delba *ba;
++	struct mbuf *m;
++	u_int8_t *frm;
++	int error;
++	const int params = IEEE80211_DELBA_INITIATOR |
++	    tid << IEEE80211_DELBA_TID_S;
++
++	m = ieee80211_getmgtframe(&frm, sizeof(*ba));
++	if (m == NULL) {
++		ic->ic_stats.is_tx_nobuf++;
++		return ENOMEM;
++	}
++	ba = (struct ieee80211_action_delba *)frm;
++	ba->ba_category = IEEE80211_ACTION_CAT_BA;
++	ba->ba_action = IEEE80211_ACTION_DELBA;
++	ba->ba_params[0] = params & 0xff;
++	ba->ba_params[1] = params >> 8;
++	ba->ba_reason[0] = reason & 0xff;
++	ba->ba_reason[1] = reason >> 8;
++	m->m_pkthdr.len = m->m_len = sizeof(*ba);
++
++	ieee80211_ref_node(ni);
++	error = ieee80211_mgmt_output(ic, ni, m,
++	    IEEE80211_FC0_SUBTYPE_ACTION, 0);
++	if (error != 0)
++		ieee80211_free_node(ni);
++	return error;
++}
++
+ /*
+  * Send a management frame.  The node is for the destination (or ic_bss
+  * when in station mode).  Nodes other than ic_bss have their reference
+@@ -1463,6 +1636,7 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 		       /* XXX !WPA1+WPA2 fits w/o a cluster */
+ 		       + (has_wpa ? (2 * sizeof(struct ieee80211_ie_wpa)) : 0)
+ 		       + sizeof(struct ieee80211_wme_param)
++		       + IEEE80211_HT_IELEN
+ 		);
+ 		if (m == NULL)
+ 			senderr(ENOMEM, is_tx_nobuf);
+@@ -1536,6 +1710,12 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 		if (ic->ic_flags & IEEE80211_F_WME)
+ 			frm = ieee80211_add_wme_param(frm, &ic->ic_wme);
+ 
++		/* 802.11n */
++		if (ieee80211_ht_enabled(ic)) {
++			frm = ieee80211_add_htcap(frm, ic);
++			frm = ieee80211_add_htop(frm, ic, ic->ic_curchan);
++		}
++
+ 		m->m_pkthdr.len = m->m_len = frm - mtod(m, u_int8_t *);
+ 		break;
+ 	}
+@@ -1642,6 +1822,7 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 		       + 2 + IEEE80211_RATE_SIZE
+ 		       + 2 + (IEEE80211_RATE_MAXSIZE - IEEE80211_RATE_SIZE)
+ 		       + sizeof(struct ieee80211_wme_info)
++		       + sizeof(struct ieee80211_ie_htcap)
+ 		       + (ic->ic_opt_ie != NULL ? ic->ic_opt_ie_len : 0)
+ 		);
+ 		if (m == NULL)
+@@ -1680,6 +1861,9 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 		frm = ieee80211_add_xrates(frm, &ni->ni_rates);
+ 		if ((ic->ic_flags & IEEE80211_F_WME) && ni->ni_wme_ie != NULL)
+ 			frm = ieee80211_add_wme_info(frm, &ic->ic_wme);
++		/* an access point without 802.11n skips this element */
++		if (ni->ni_wme_ie != NULL && ieee80211_ht_sta(ic))
++			frm = ieee80211_add_htcap(frm, ic);
+ 		if (ic->ic_opt_ie != NULL) {
+ 			memcpy(frm, ic->ic_opt_ie, ic->ic_opt_ie_len);
+ 			frm += ic->ic_opt_ie_len;
+@@ -1707,6 +1891,7 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 		       + 2 + IEEE80211_RATE_SIZE
+ 		       + 2 + (IEEE80211_RATE_MAXSIZE - IEEE80211_RATE_SIZE)
+ 		       + sizeof(struct ieee80211_wme_param)
++		       + IEEE80211_HT_IELEN
+ 		);
+ 		if (m == NULL)
+ 			senderr(ENOMEM, is_tx_nobuf);
+@@ -1738,6 +1923,10 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 		frm = ieee80211_add_xrates(frm, &ni->ni_rates);
+ 		if ((ic->ic_flags & IEEE80211_F_WME) && ni->ni_wme_ie != NULL)
+ 			frm = ieee80211_add_wme_param(frm, &ic->ic_wme);
++		if (ni->ni_flags & IEEE80211_NODE_HT) {
++			frm = ieee80211_add_htcap(frm, ic);
++			frm = ieee80211_add_htop(frm, ic, ic->ic_curchan);
++		}
+ 		m->m_pkthdr.len = m->m_len = frm - mtod(m, u_int8_t *);
+ 		break;
+ 
+@@ -1871,6 +2060,7 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 			sizeof(struct ieee80211_wme_param) : 0)
+ 		 + (ic->ic_caps & IEEE80211_C_WPA ?	/* WPA 1+2 */
+ 			2*sizeof(struct ieee80211_ie_wpa) : 0)
++		 + (ieee80211_ht_enabled(ic) ? IEEE80211_HT_IELEN : 0)
+ 		 ;
+ 	m = ieee80211_getmgtframe(&frm, pktlen);
+ 	if (m == NULL) {
+@@ -1950,6 +2140,10 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni,
+ 		frm = ieee80211_add_erp(frm, ic);
+ 
+ 	efrm = ieee80211_add_xrates(frm, rs);
++	if (ieee80211_ht_enabled(ic)) {
++		efrm = ieee80211_add_htcap(efrm, ic);
++		efrm = ieee80211_add_htop(efrm, ic, ni->ni_chan);
++	}
+ 
+ 	bo->bo_trailer_len = efrm - bo->bo_trailer;
+ 	m->m_pkthdr.len = m->m_len = efrm - mtod(m, u_int8_t *);
+diff --git a/sys/net80211/ieee80211_proto.h b/sys/net80211/ieee80211_proto.h
+index a97d4fbc5..cc91fed7b 100644
+--- a/sys/net80211/ieee80211_proto.h
++++ b/sys/net80211/ieee80211_proto.h
+@@ -72,6 +72,27 @@ int	ieee80211_send_probereq(struct ieee80211_node *ni,
+ 		const u_int8_t bssid[IEEE80211_ADDR_LEN],
+ 		const u_int8_t *ssid, size_t ssidlen,
+ 		const void *optie, size_t optielen);
++void	ieee80211_ht_attach(struct ieee80211com *);
++void	ieee80211_ht_detach(struct ieee80211com *);
++bool	ieee80211_ba_input(struct ieee80211com *, struct mbuf *,
++		struct ieee80211_node *, int, u_int32_t);
++void	ieee80211_ba_recv_bar(struct ieee80211com *, const struct mbuf *,
++		struct ieee80211_node *);
++bool	ieee80211_ba_recv_action(struct ieee80211com *, const struct mbuf *,
++		struct ieee80211_node *);
++void	ieee80211_ba_stop_all(struct ieee80211_node *);
++bool	ieee80211_ht_sta(const struct ieee80211com *);
++void	ieee80211_ba_newkey(struct ieee80211_node *);
++int	ieee80211_input_frame(struct ieee80211com *, struct mbuf *,
++		struct ieee80211_node *, int, u_int32_t, bool);
++void	ieee80211_input_pwrsave(struct ieee80211com *, struct ieee80211_node *,
++		u_int8_t);
++int	ieee80211_send_addba_req(struct ieee80211com *, struct ieee80211_node *,
++		int, int, int, int);
++int	ieee80211_send_delba(struct ieee80211com *, struct ieee80211_node *,
++		int, int);
++int	ieee80211_send_addba_resp(struct ieee80211com *, struct ieee80211_node *,
++		int, int, int, int);
+ int	ieee80211_send_mgmt(struct ieee80211com *, struct ieee80211_node *,
+ 		int, int);
+ int	ieee80211_classify(struct ieee80211com *, struct mbuf *,
+diff --git a/sys/net80211/ieee80211_var.h b/sys/net80211/ieee80211_var.h
+index 7e63bdaa7..c7cffba07 100644
+--- a/sys/net80211/ieee80211_var.h
++++ b/sys/net80211/ieee80211_var.h
+@@ -188,6 +188,33 @@ struct ieee80211com {
+ 	 */
+ 	struct ieee80211_wme_state ic_wme;
+ 
++	/*
++	 * 802.11n: what the driver can do (IEEE80211_C_HT).
++	 */
++	u_int16_t		ic_htcaps;	/* IEEE80211_HTCAP_* */
++	u_int8_t		ic_ampdu_params;
++	u_int8_t		ic_sup_mcs[10];	/* MCS it can receive */
++	u_int8_t		ic_ba_rxwin;	/* Block Ack window, 0: none */
++	struct callout		ic_ba_ch;
++	/*
++	 * Block Ack for what the driver sends, NULL if it does not: the
++	 * station's answer (dialog, status, window), the end of the
++	 * agreement, and a new key, which makes queued frames useless.
++	 */
++	void			(*ic_ba_tx_resp)(struct ieee80211_node *,
++				    int, int, int, int);
++	void			(*ic_ba_tx_stop)(struct ieee80211_node *, int);
++	void			(*ic_ba_tx_newkey)(struct ieee80211_node *);
++	struct ieee80211_ba_stats {
++		u_int32_t	bs_agreed, bs_declined;
++		u_int32_t	bs_inorder;	/* passed up at once */
++		u_int32_t	bs_held;	/* waited for an earlier one */
++		u_int32_t	bs_gap;		/* waited too long */
++		u_int32_t	bs_beyond;	/* moved the window */
++		u_int32_t	bs_old, bs_dup;	/* dropped */
++		u_int32_t	bs_restart, bs_bar;
++	} ic_ba_stats;
++
+ 	/*
+ 	 * Cipher state/configuration.
+ 	 */
+@@ -256,6 +283,7 @@ extern struct ieee80211com_head ieee80211com_head;
+ #define	IEEE80211_FEXT_WDS	0x00000001	/* CONF: 4 addr allowed */
+ /* 0x00000006 reserved */
+ #define	IEEE80211_FEXT_BGSCAN	0x00000008	/* STATUS: enable full bgscan completion */
++#define	IEEE80211_FEXT_HT	0x00000010	/* CONF: 802.11n enabled */
+ #define	IEEE80211_FEXT_PROBECHAN 0x00020000	/* CONF: probe passive channel*/
+ 
+ /* ic_caps */
+@@ -278,7 +306,8 @@ extern struct ieee80211com_head ieee80211com_head;
+ #define	IEEE80211_C_TKIPMIC	0x00020000	/* CAPABILITY: TKIP MIC avail */
+ #define IEEE80211_C_WME_TKIPMIC 0x00040000      /* CAPABILITY: TKIP MIC for QoS
+ 						   frame */
+-/* 0x780000 available */
++#define	IEEE80211_C_HT		0x00080000	/* CAPABILITY: 802.11n, 20 MHz */
++/* 0x700000 available */
+ #define	IEEE80211_C_WPA1	0x00800000	/* CAPABILITY: WPA1 avail */
+ #define	IEEE80211_C_WPA2	0x01000000	/* CAPABILITY: WPA2 avail */
+ #define	IEEE80211_C_WPA		0x01800000	/* CAPABILITY: WPA1+WPA2 avail*/
+@@ -340,6 +369,14 @@ ieee80211_key_update_end(struct ieee80211com *ic)
+  * padding required by the driver.  This works for a
+  * management or data frame.
+  */
++static __inline int
++ieee80211_ht_enabled(const struct ieee80211com *ic)
++{
++	return (ic->ic_caps & IEEE80211_C_HT) != 0 &&
++	    (ic->ic_flags_ext & IEEE80211_FEXT_HT) != 0 &&
++	    (ic->ic_flags & IEEE80211_F_WME) != 0;
++}
++
+ static __inline int
+ ieee80211_hdrspace(struct ieee80211com *ic, const void *data)
+ {
+diff --git a/sys/rump/net/lib/libnet80211/Makefile b/sys/rump/net/lib/libnet80211/Makefile
+index 3e1356960..c39e605c9 100644
+--- a/sys/rump/net/lib/libnet80211/Makefile
++++ b/sys/rump/net/lib/libnet80211/Makefile
+@@ -11,7 +11,7 @@ SRCS=   ieee80211.c ieee80211_amrr.c ieee80211_crypto.c			\
+ 	ieee80211_crypto_tkip.c ieee80211_crypto_wep.c ieee80211_input.c\
+ 	ieee80211_ioctl.c ieee80211_netbsd.c ieee80211_node.c		\
+ 	ieee80211_output.c ieee80211_proto.c ieee80211_rssadapt.c	\
+-	ieee80211_xauth.c
++	ieee80211_xauth.c ieee80211_ht.c
+ 
+ .include <bsd.lib.mk>
+ .include <bsd.klinks.mk>
