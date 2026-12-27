@@ -346,3 +346,22 @@ Read from the microcode in use (ucode30 784.2), not measured:
   monitor mode gets no frames, `airportd sniff` writes no file.
 - Not tried yet: speed through both hops, saving the Wi-Fi settings again,
   loss and return of the other network with #106.
+
+## Noise: does a less sensitive receiver help? (2026-12-27, #119)
+
+- brcmsmac has only the constants of Broadcom's adaptation (`NPHY_NOISE_*`); the code that
+  used them is not in the open source. We would have to write it.
+- The thresholds are 0x280, 0x283 (20 MHz: brcmsmac sets 0x40 for radio 2057 rev 6, we have
+  0x36) and 0x289 for 802.11b (brcmsmac 0x46, we have 0). 0x27d is not in `rxset`.
+- Measured beside the OpenWrt (-21 dBm), live with `rxset`, nothing written to flash:
+  - 0x289 = 0 against 0x46, 12 pairs in changing order: other networks' frames 48.9 and
+    44.8 a second, false detections 279 and 272, 0x46 ahead in 7 of 12. **No
+    difference.** The first runs seemed to show three times more frames; that was chance,
+    the traffic around changes that much between two samples.
+  - 0x280/0x283 from 0x10 to 0xa0: nothing beyond the same scatter. Only 0x283 = 0xff
+    seems to lower everything, frames too (one or two samples).
+- 180 to 570 false detections a second here, against about 2300 with the home network under
+  load. So this place cannot tell whether adaptation helps.
+- Next: the same values while joined to the home network with `tools/uplink_flood.py`,
+  still with `rxset`, before any code. If no value brings the answers back, noise
+  adaptation is not the cure.

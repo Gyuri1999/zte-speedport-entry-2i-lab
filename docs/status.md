@@ -163,16 +163,4 @@ In this order (decided 24 December 2026).
   where it breaks; Wi-Fi channels as a graph with the best one; speed measurement; report
   to print. The Seed (krisarmstrong/seed, BSL 1.1: ideas only, no code) also shows the time
   of each DHCP step, link flaps and limits in green, yellow and red.
-- Driver: brcmsmac `phy_n.c` has constants to raise the carrier detection threshold with the
-  number of false detections (`NPHY_NOISE_*`, from 400 on, `CRSMINPWR` index): a lead for
-  the home network, where we count thousands. Not checked how much of it is in the code.
-
-## In flash since 2026-12-27: #119
-
-- Dashboard only: the map shows Internet - other router - Speedport - LAN and Wi-Fi with
-  moving traffic, and marks in red the part that broke (from `/api/watch` and the WAN state);
-  "Κανάλια γύρω σου" draws the networks of a scan by channel and compares 1, 6 and 11.
-- On the router: the map follows a real download (7.5 to 8.9 Mbit/s shown, 7.2 and 7.5 measured
-  by the computer), the scan draws 5 networks; 119 of 120 connection checks (one ping lost).
-- A broken path was seen with invented data only (`tools/dashboard_mock.py`, `/api/mock`).
-- The scan lists six networks also while connected (seen on #118).
+- Driver: adapting the receiver to noise, see "Noise" in `wifi-repeater.md`.
