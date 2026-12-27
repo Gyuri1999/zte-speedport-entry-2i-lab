@@ -160,6 +160,11 @@ In this order (decided 24 December 2026).
   becomes an access point with our own name and passphrase, and the page offers the networks seen before.
   It looks again after 5 minutes when nobody is on it, 10 with somebody, 30 with the page open; not while
   the WAN port has Internet. Without a passphrase it does not open.
+- Fault seen on #125: repeater on a network with the addresses of the LAN (192.168.1.x), then changed to access
+  point: the LAN no longer answers ping, DNS or the page; DHCP still answers and the access point is on the air.
+  Cause as read from the code, not yet seen in a route table: dhcpcd had the /24 route and took it away, and
+  the /25 routes were deleted too. #126 (built, not in flash) keeps the /25 routes from the start on, and
+  handles the same addresses on the WAN port as well. Test: `tools/test_lanroute.py`.
 - Tests: `tools/test_spwatch.py`, `tools/test_upnets.py`; the page with `tools/dashboard_mock.py`.
 
 ## Ideas (2026-12-27)
