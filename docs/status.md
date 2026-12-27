@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #116 in flash (26 December). The full
+State of 24 December 2026, kernel #118 in flash (27 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -142,7 +142,10 @@ In this order (decided 24 December 2026).
    access point on a LAN port, the client mode should already do the same job
    without that loss (not tested).
 
-## Built, not in flash: #118 (2026-12-27)
+## In flash since 2026-12-27: #118
+
+- On the router: the clock was 201 s behind and was right within 90 s of the start, "connected
+  since" moved with it; the outage log counts; 120 of 120 connection checks.
 
 - `spwatch`: echo requests every 5 s to the gateway, 1.1.1.1 and 9.9.9.9; 24 hours in
   buckets of 5 minutes and a list of outages (router, gateway or Internet), in RAM only.
@@ -153,3 +156,13 @@ In this order (decided 24 December 2026).
   They are all in `wpa_up.conf`; wpa_supplicant chooses. Joining another
   network by itself has not been tried on the router.
 - Tests: `tools/test_spwatch.py`, `tools/test_upnets.py`; the page with `tools/dashboard_mock.py`.
+
+## Ideas (2026-12-27)
+
+- Panel: the path phone - Speedport - other router - Internet as an animation that shows
+  where it breaks; Wi-Fi channels as a graph with the best one; speed measurement; report
+  to print. The Seed (krisarmstrong/seed, BSL 1.1: ideas only, no code) also shows the time
+  of each DHCP step, link flaps and limits in green, yellow and red.
+- Driver: brcmsmac `phy_n.c` has constants to raise the carrier detection threshold with the
+  number of false detections (`NPHY_NOISE_*`, from 400 on, `CRSMINPWR` index): a lead for
+  the home network, where we count thousands. Not checked how much of it is in the code.
