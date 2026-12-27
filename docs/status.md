@@ -169,6 +169,13 @@ In this order (decided 24 December 2026).
   too, not tried yet.
 - Stalled downloads from speed.cloudflare.com (TLS up, no answer) are not ours: 7 of 45 through the Speedport,
   5 of 45 at the same time without it. Use other servers as well. Test: `tools/test_lanroute.py`.
+- #128 (built, accepted by the check of the router, **not in flash**): LEDs and buttons (`hw.led`, seven LEDs on
+  GPIO 31 to 35, 39 and 42, active low, buttons on 37, 38 and 40, from a table in the stock kernel; which LED is
+  which is found out with the buttons of the page), the LAN address can be changed in the page, `spwatch -l` shows
+  the state on the LEDs and notices a pulled WAN cable (dhcpcd did not: the page went on saying "connected"),
+  tool `logs`. Test: `tools/test_leds.py`.
+- Open: own access point with #126: a computer got an address, then the connection went dead; 435 of 1842
+  frames from stations came twice (they do not hear our ACKs), many of ours failed. Cause not known.
 - Tests: `tools/test_spwatch.py`, `tools/test_upnets.py`; the page with `tools/dashboard_mock.py`.
 
 ## Ideas (2026-12-27)

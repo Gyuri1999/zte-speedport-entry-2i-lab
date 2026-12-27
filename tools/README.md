@@ -16,6 +16,8 @@ Python 3; the serial tools need `pyserial`.
 | `regdump.py` | saves the Ethernet switch registers and compares two states |
 | `dashboard_mock.py` | the web interface with sample data, without a router |
 | `wifispeed.py` | speed test served from the PC, for the Wi-Fi |
+| `usage_sim.py` | uses the router like a computer at home for minutes or hours and logs what fails; with `-c` compares with a connection past the router |
+| `test_leds.py`, `test_fallback.py`, `test_lanroute.py` | LED states and LAN address, access point without an uplink, routes of the LAN |
 | `dhcp_probe.py` | asks for a DHCP lease and shows the answer |
 | `mk_bnw_sprom.py` | builds the Wi-Fi calibration file from your router's dumps |
 | `b43_ucode_dasm.py` | disassembler for the Wi-Fi microcode |
