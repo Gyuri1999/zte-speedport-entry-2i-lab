@@ -410,8 +410,31 @@ Read from the microcode in use (ucode30 784.2), not measured:
   and before #120 a few frames at MCS 7 and 9 to 11 were counted without any 802.11n of ours.
 - It announces LDPC, short guard interval and STBC (0x51ed), 20 MHz. brcmsmac announces for its
   N-PHY two streams and short guard interval, and has STBC reception in its code; LDPC is not there.
-- #121 (built, not written): tool `stacap`, 0x and the HT capabilities we announce,
+- #121 (in flash since 2026-12-27): tool `stacap`, 0x and the HT capabilities we announce,
   from the next association on: 0x000c as in #120, 0x20 short guard interval, 0x100 STBC,
   0x10000 two streams, 0x20000 no short 802.11b preamble. The end of `htstats` counts received frames
   with short guard interval, STBC, LDPC, 40 MHz, short preamble.
   To try in turn: 0x1012c, 0x1002c, 0x2000c, 0x0 (one stream by SM power save).
+
+### #121: the home router holds back the normal queue (2026-12-27)
+
+- Announcing 0x1012c (two streams, short guard interval, STBC): the home router uses it at once. 817 STBC frames
+  and some 840 at MCS 8 to 13 received so far. So the chip and driver receive STBC and two
+  streams. No LDPC and no 40 MHz frame was ever counted. The silences stay.
+- 0x3012c (no short preamble): 183 and 194 of 240 DNS and the first 200 kB of a download, but
+  that was chance. Alternating with 0x1012c, 12 s each: 36 % against 35 % answered (one phase
+  left out, because the two logs changed over in it).
+- **The queue decides** (`tools/uplink_queues.py`: the same UDP, sent together with four priorities
+  from the computer on the OpenWrt, seen with `sniff` on `bnw0`). DSCP bytes 0xa0 and 0xc0 (video, voice) arrive nearly all,
+  about 10 in every 2 s. 0x00 and 0x20 (normal, background) stop together, once for 12 s. Afterwards 26
+  background packets came in 2 s, more than were sent in that time: they had been waiting.
+- At the same time the OpenWrt, on the same access point, loses nothing with normal priority. So the home router holds or
+  drops the normal and background queues for us alone. This corrects the reading above that
+  the answers are sent in a form we cannot receive; the false detections are not explained.
+- Not the double role: with `bnw1` off, 714 of 1200 answered, with 0 to 5 in some 2 s; with it on 439 of 1200.
+  One run each, too few to say whether it makes it worse.
+- Our side, by reading the code: no U-APSD in the WMM element, no power save bit in what the station sends while associated.
+- Open: why. Candidates: it takes us for asleep, its airtime sharing between stations, or it gives up after failed
+  frames. To tell them apart: a monitor interface on the OpenWrt beside the Speedport (needs the
+  user's yes), or a build that reads our bit in the TIM of its beacons.
+- `stacap` is 0x000c again after each restart. If kept, 0x1012c should become the default.
