@@ -463,3 +463,25 @@ both removed afterwards; packages, settings and interfaces compared: identical).
   the home router then sends without RTS.
 - Next: the receive path of the driver for OFDM (gain tables, both chains, radio 2057 rev 14 values)
   against what the stock driver sets. Until then use a near uplink: with the OpenWrt it works.
+
+### The cause in the driver: Linux never set up this receiver (2026-12-27, #122 built)
+
+`b43_nphy_gain_ctl_workarounds_rev7()` of Linux is an empty TODO, so our receiver ran with what
+the chip has after reset. The vendor driver has a routine for exactly this chip (PHY 17, radio
+2057 rev 14). `tools/phy_emu.py` runs the vendor code, and ours, on a model of the registers,
+and the two final states were compared:
+
+- Check of the method: where Linux does have values for this radio (filter table, power amplifier
+  registers, tables) both give the same. The radio's initial values are the same (17 of 17).
+- Missing in ours: the OFDM carrier sense thresholds 0x1d6 and 0x1da (0xde), low and medium clip
+  gains 0x37, 0x2ad, 0x38, 0x2ae, 0x36, 0x2ac, the switch loss 0x169 (by the SROM's isolation, 4
+  here), 0x2b, 0x41, 0x280, 0x283, 0x289, 0x300, 0x301, 0x323, 0x308, 0x30a, 0x9f, 0x1df, 0x1e1,
+  the LNA and TIA gain tables, the gain update sequence, four entries of table 16.
+- The thresholds are for OFDM only, which fits: weak OFDM frames lost, 802.11b received. That
+  they are the cause is **not shown yet**; it needs #122 on the router.
+- #122: `rxgain 5` does all of this and is the default. Sets 0 to 4 are still there. The registers that
+  the vendor only writes are not read back (reading some stops the kernel), so 0 to 4 are only
+  pure after a restart with nothing set to 5: compare with #121.
+- After the change all receive registers are equal. Left out: auxiliary ADC (table 8, 0xa6, 0xa7), CCK
+  transmit filter, noise variance of single tones by channel, a longer TX to RX delay (0x46) that
+  belongs to a microcode flag.

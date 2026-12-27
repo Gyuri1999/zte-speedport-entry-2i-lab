@@ -21,8 +21,11 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32;
 #define B43_RFSEQ_RESET2RX 1
 #define B43_NTAB8(t,o) (((t)<<10)|(o))
 struct nphy { u16 clip_state[2]; };
-struct b43_wldev { struct { int rev; struct nphy *n; } phy; void *wl; };
-static u16 P[0x400]; static u8 T[4][0x80]; static int deaf;
+struct sprom { struct { struct { u8 tr_iso; } ghz2; } fem; }; struct bdev { struct sprom *bus_sprom; };
+struct b43_wldev { struct { int rev; struct nphy *n; } phy; void *wl; struct bdev *dev; };
+static u16 P[0x400]; static u8 T[4][0x80]; static int deaf; static u32 T16[0x200]; static int nseq;
+#define B43_NTAB32(t,o) (((t)<<10)|(o))
+static void b43_ntab_write(struct b43_wldev *d,u32 o,u32 v){assert(deaf&&o>>10==16);T16[o&1023]=v;}
 #define b43_current_band(w) 0
 #define b43_is_40mhz(d) 0
 static u16 b43_phy_read(struct b43_wldev *d,u16 r){assert(r!=0x27&&r!=0x3d);return P[r];}
@@ -35,9 +38,10 @@ static void b43_nphy_stay_in_carrier_search(struct b43_wldev *d,bool on){
  if(on){assert(!deaf++);d->phy.n->clip_state[0]=P[0x2c];d->phy.n->clip_state[1]=P[0x42];P[0x2c]=P[0x42]=0xffff;}
  else{assert(!--deaf);P[0x2c]=d->phy.n->clip_state[0];P[0x42]=d->phy.n->clip_state[1];}}
 static void b43_nphy_force_rf_sequence(struct b43_wldev *d,int s){assert(!deaf);}
+static void b43_nphy_set_rf_sequence(struct b43_wldev *d,u8 c,const u8 *e,const u8 *t,u8 n){assert(deaf&&c==5&&n==3&&!memcmp(e,"\7\x8\xe",3)&&!memcmp(t,"\6\xf\1",3));nseq++;}
 ''' + code + r'''
 int main(void){
- struct nphy n; struct b43_wldev d={{17,&n},0}; char b[512];
+ struct nphy n; struct sprom sp={{{4}}}; struct bdev bd={&sp}; struct b43_wldev d={{17,&n},0,&bd}; char b[512];
  static u16 P0[0x400],Px[0x400]; static u8 T0[4][0x80],Tx[4][0x80];
  int i,seq[]={0,1,3,2,1,2,3,3,0};
  for(i=0;i<0x400;i++)P[i]=i*40503u; for(i=0;i<4*0x80;i++)((u8*)T)[i]=i*31+7;
@@ -64,6 +68,20 @@ int main(void){
  assert(bnw_nphy_rxset(&d,-1,0x2c,0x55,true)==0&&!memcmp(P,P0,sizeof P));
  assert(bnw_nphy_rxset(&d,-1,0x2c,0x55,false)==0&&P[0x2c]==0x55&&bnw_nphy_rxset(&d,-1,0x27,0,true)==-EINVAL&&bnw_nphy_rxset(&d,3,0x29,9,false)==0&&T[3][0x29]==9);
  assert(bnw_nphy_rxgain(&d,0)==0&&!memcmp(P,P0,sizeof P)&&!memcmp(T,T0,sizeof T));
+ /* set 5: only what the vendor driver writes; set 0 brings back all that is read */
+ {static const u16 wo[]={0x36,0x2ac,0x169,0x30a,0x308,0x9f,0x1df,0x1e1},wv[]={0x44,0x44,0x1f02,1,0x34,1,0x1591,0x1591};
+  assert(bnw_nphy_rxgain(&d,5)==0&&nseq==1);memcpy(Px,P0,sizeof P);memcpy(Tx,T0,sizeof T);
+  for(i=0;i<8;i++)Px[wo[i]]=wv[i];
+#define LOW(r,v) Px[r]=(Px[r]&0xff00)|(v)
+  Px[0x1c]|=0x2000;Px[0x32]|=0x2000;LOW(0x289,0x46);LOW(0x280,0x45);LOW(0x283,0x45);LOW(0x1d6,0xde);LOW(0x1da,0xde);LOW(0x323,0x40);
+  Px[0x37]=Px[0x2ad]=0x76;Px[0x38]=Px[0x2ae]=0x218;Px[0x2b]=Px[0x41]=0x98;Px[0x300]=(Px[0x300]&~63)|22;Px[0x301]=(Px[0x301]&~63)|22;
+  for(int c=0;c<2;c++){memcpy(&Tx[c][8],"\x08\x0f\x14\x19",4);memcpy(&Tx[c][16],"\xfe\x08\x0c\x10",4);
+   memcpy(&Tx[c][32],"\xfc\xff\x02\x05\x05\x05\x05\x05\x05\x05",10);memcpy(&Tx[c+2][32],"\0\1\2\3\3\3\3\3\3\3",10);}
+  assert(!memcmp(P,Px,sizeof P)&&!memcmp(T,Tx,sizeof T)&&T16[0x108]==20&&T16[0x109]==20&&T16[0x10a]==16&&T16[0x10b]==16);
+  assert(bnw_nphy_rxset(&d,-1,0x1d6,0x70,false)==0&&P[0x1d6]==0x70&&bnw_nphy_rxset(&d,-1,0x36,0,true)==-EINVAL);
+  assert(bnw_nphy_rxshow(&d,b,sizeof b)==0&&strlen(b)<500);
+  assert(bnw_nphy_rxgain(&d,0)==0);memcpy(Px,P0,sizeof P);for(i=0;i<8;i++)Px[wo[i]]=wv[i];
+  assert(!memcmp(P,Px,sizeof P)&&!memcmp(T,T0,sizeof T));}
  d.phy.rev=6;assert(bnw_nphy_rxgain(&d,1)==-EOPNOTSUPP);
  puts(b);puts("all right");return 0;}
 '''
