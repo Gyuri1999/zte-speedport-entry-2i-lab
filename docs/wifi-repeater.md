@@ -369,3 +369,27 @@ Read from the microcode in use (ucode30 784.2), not measured:
   router: the first saved the old name again, the second never reached it). To continue:
   save it under Wi-Fi, then sweep 0x280, 0x283 and 0x289.
 - Panel, to do: "Αποθηκεύτηκε" stays on the page after later changes to the form and misleads.
+
+## Home network: not noise, but UDP and TCP against ping (2026-12-27, #119)
+
+- Joined to the home network (channel 11, -63 dBm). Six receiver settings in turn, about three rounds:
+  none of them mattered. Noise adaptation is not the cure.
+- At the same time, over the same link: ping 314 of 320 answered, DNS 2 of 160
+  (`tools/uplink_probe.py`). NTP is lost like DNS, ping to the same servers passes,
+  1000-byte pings too. Two downloads: 0 kB. The computer on the OpenWrt, a client of
+  the same home network, gets 80 of 80 of each kind.
+- `sniff` on `bnw0`: 80 questions out, 3 answers in. So they do not get lost in our NAT. The home router
+  acknowledges what we send, and bad FCS does not rise with the loss.
+- The deciding test: UDP and ping of nearly the same size (UDP length 61 and 62), sent in turn from the computer on
+  the OpenWrt to the address of the Speedport, through the home access point, no NAT of ours: for
+  3 s all pings arrived and 2 UDP packets; later nearly all of both.
+- The lost ones leave no repeats either: of the data frames that came at 18 Mb/s hardly one was a repeat.
+- A limit of 12 or 24 Mb/s in the association did not help (DNS 250 of 720 and 37 of 720).
+- Reading, **not proven**: the home router sends UDP and TCP to us another way than ping (perhaps its
+  accelerated path). A difference between us and the OpenWrt: `bnw0` joined as an
+  802.11g station, because net80211 put no HT element into the association request.
+- #120 (built, not written): `bnw0` joins as an 802.11n station (20 MHz, one stream, CCMP
+  only) and receives A-MPDUs; what we send stays 802.11g. A limit
+  under "Ταχύτητα λήψης" switches it off again, for comparing. Computer tests pass,
+  with a new case in `tools/test_ht.py`; nothing tried on the air yet.
+- The panel now clears "Αποθηκεύτηκε" as soon as the Wi-Fi form is changed (#120).

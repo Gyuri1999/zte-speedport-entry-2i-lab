@@ -178,6 +178,8 @@ typedef uint8_t u_int8_t; typedef uint16_t u_int16_t; typedef uint32_t u_int32_t
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define IEEE80211_ADDR_LEN 6
 #define IEEE80211_NODE_HT 0x40
+#define IEEE80211_M_STA 1
+#define IEEE80211_M_HOSTAP 6
 #define IEEE80211_BA_NTID 8
 #define IEEE80211_BA_MAXWIN 64
 #define IEEE80211_STATUS_SUCCESS 0
@@ -200,9 +202,11 @@ struct mbuf { uint8_t *m_data; int m_len, id; };
 struct ieee80211_rx_ba;
 struct callout { int on; };
 struct ieee80211com;
-struct ieee80211_node { int ni_flags, ni_associd; struct ieee80211com *ni_ic;
+struct ieee80211_node { uint8_t ni_macaddr[6]; int ni_flags, ni_associd;
+    struct ieee80211com *ni_ic;
     struct ieee80211_rx_ba *ni_rxba[8]; };
 struct ieee80211com { struct ieee80211_node *ic_bss; uint8_t ic_myaddr[6];
+    int ic_opmode;
     int ic_ba_rxwin; struct callout ic_ba_ch; struct ieee80211_node *ic_sta;
     void (*ic_ba_tx_resp)(struct ieee80211_node *, int, int, int, int);
     void (*ic_ba_tx_stop)(struct ieee80211_node *, int);
@@ -225,6 +229,8 @@ static void m_freem(struct mbuf *m) { if (m) { free(m->m_data); free(m); live--;
 #define splnet() 0
 #define splx(s) ((void)(s))
 void ieee80211_ba_stop_all(struct ieee80211_node *);
+#define ieee80211_ref_node(n) (n)
+#define ieee80211_free_node(n) ((void)(n))
 static void ieee80211_iterate_nodes(struct ieee80211_node **t,
     void (*f)(void *, struct ieee80211_node *), void *a) { f(a, *t); }
 static void ieee80211_input_pwrsave(struct ieee80211com *ic,
@@ -242,21 +248,27 @@ static int ieee80211_send_addba_resp(struct ieee80211com *ic,
 #undef malloc
 #undef free
 static struct ieee80211_node bss, sta;
-static struct ieee80211com ic = { &bss, { 2, 1, 1, 1, 1, 1 }, 16 };
+static struct ieee80211com ic = { &bss, { 2, 1, 1, 1, 1, 1 },
+    IEEE80211_M_HOSTAP, 16 };
+static struct ieee80211_node *from = &sta;	/* what the node search gives */
 static struct mbuf *mk(int len) { struct mbuf *m = calloc(1, sizeof *m);
     m->m_data = calloc(1, len); m->m_len = len; live++; return m; }
 static void in(int id) { struct mbuf *m = mk(26);
     m->m_data[0] = 0x88; m->m_data[1] = 1; memcpy(m->m_data + 4, ic.ic_myaddr, 6);
     m->m_data[22] = id << 4; m->m_data[23] = id >> 4; m->id = id;
-    assert(ieee80211_ba_input(&ic, m, &sta, id & 0x7f, 0)); }
+    memcpy(m->m_data + 10, from->ni_macaddr, 6);
+    assert(ieee80211_ba_input(&ic, m, from, id & 0x7f, 0)); }
 static void action(const void *p, int n) { struct mbuf *m = mk(24 + n);
     memcpy(m->m_data + 4, ic.ic_myaddr, 6); memcpy(m->m_data + 24, p, n);
-    ieee80211_ba_recv_action(&ic, m, &sta); m_freem(m); }
+    memcpy(m->m_data + 10, from->ni_macaddr, 6);
+    ieee80211_ba_recv_action(&ic, m, from); m_freem(m); }
 static void addba(int par, int ssn) { uint8_t b[9] =
     { 3, 0, 1, par, par >> 8, 0, 0, ssn << 4, ssn >> 4 }; action(b, 9); }
 static void bar(int ssn) { struct mbuf *m = mk(20); m->m_data[0] = 0x84;
     memcpy(m->m_data + 4, ic.ic_myaddr, 6); m->m_data[18] = ssn << 4;
-    m->m_data[19] = ssn >> 4; ieee80211_ba_recv_bar(&ic, m, &sta); m_freem(m); }
+    m->m_data[19] = ssn >> 4;
+    memcpy(m->m_data + 10, from->ni_macaddr, 6);
+    ieee80211_ba_recv_bar(&ic, m, from); m_freem(m); }
 static void tick(int n) { now = (int)((unsigned)now + n);
     if (ic.ic_ba_ch.on) { ic.ic_ba_ch.on = 0; ba_age(&ic); } }
 
@@ -363,6 +375,25 @@ int main(void) {
 			if (!ieee80211_ba_input(&ic, m, &sta, 0, 0)) m_freem(m); }
 	}
 	ieee80211_ba_stop_all(&sta); assert(live == 0);
+
+	/* we are the station: the access point is ic_bss itself */
+	ic.ic_opmode = IEEE80211_M_STA; from = &bss; bss.ni_ic = &ic;
+	bss.ni_flags = IEEE80211_NODE_HT; bss.ni_associd = 1;
+	memcpy(bss.ni_macaddr, "\2\7\7\7\7\7", 6);
+	nout = 0; status = -1; addba(16 << 6 | 2, 100); assert(status == 0);
+	in(100); in(102); in(103); assert(nout == 1);
+	in(101); assert(nout == 4 && out[1] == 101 && out[3] == 103);
+	in(105); assert(nout == 4); tick(50); assert(nout == 5 && out[4] == 105);
+	in(108); bar(108); assert(nout == 6 && out[5] == 108);
+	{	/* a stranger's frame also comes with ic_bss as its node */
+		struct mbuf *m = mk(26); m->m_data[0] = 0x88; m->m_data[1] = 2;
+		memcpy(m->m_data + 4, ic.ic_myaddr, 6);
+		memcpy(m->m_data + 10, "\2\7\7\7\7\x8", 6);
+		m->m_data[22] = 109 << 4 & 0xff; m->m_data[23] = 109 >> 4;
+		assert(!ieee80211_ba_input(&ic, m, &bss, 0, 0)); m_freem(m); }
+	bss.ni_flags = 0; status = -1; addba(16 << 6 | 2, 5);
+	assert(status == -1);			/* not agreed on 802.11n */
+	ieee80211_ba_stop_all(&bss); assert(live == 0);
 	puts("reordering: all tests passed");
 	return 0;
 }
