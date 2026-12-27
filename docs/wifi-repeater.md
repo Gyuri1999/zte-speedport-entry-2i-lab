@@ -438,3 +438,28 @@ Read from the microcode in use (ucode30 784.2), not measured:
   frames. To tell them apart: a monitor interface on the OpenWrt beside the Speedport (needs the
   user's yes), or a build that reads our bit in the TIM of its beacons.
 - `stacap` is 0x000c again after each restart. If kept, 0x1012c should become the default.
+
+### Heard from outside: weak OFDM frames do not get through to us (2026-12-27, #121)
+
+With the user's yes, a monitor interface on the OpenWrt beside the Speedport (tcpdump-mini and `mon0`,
+both removed afterwards; packages, settings and interfaces compared: identical).
+
+- The beacons of the home router never announce waiting frames (TIM empty, 307 beacons), and the
+  Speedport never sends the power save bit. So it does not take us for asleep.
+- In the silences the home router sends up to 1770 RTS a second to us and gets no CTS. After giving up it sends
+  Block Ack Requests, some 13 to 25 a second. Ping (MCS 0) and the voice queue come without RTS. The false
+  detections of our receiver are about as many as these RTS.
+- Which RTS we answer (`tools/air_rts.py`), signal as heard by the OpenWrt, not by us:
+  - 802.11b rates: about 65 to 80 % in the good phases.
+  - OFDM 6, 12, 24 Mb/s: in one run 74 % at -66/-65 dBm, 3 % at -70, 0 of 11000 from -80 to -71 but for 3; in another
+    17 % at -66, 8 % at -68, 4 of 19800 at -70, 0 of 45000 from -78 to -71.
+  - In a good second the RTS at 24 Mb/s came at -65 dBm and we answered within 20 us.
+- So the home router's signal changes by some 8 to 10 dB (another antenna or less power; not
+  known which), and below a sharp limit **our receiver takes no OFDM frame, but still 802.11b**.
+  `rxdbm` (-63) shows only the frames that did arrive, so it looks better than it is. Expected of
+  such a chip at 6 Mb/s: about -90 dBm.
+- Gain sets 0 to 3 and 0x280/0x283 from 0x1a to 0x40 do not move the limit.
+- Not explained: phases with 102 of 102 DNS answers while thousands of RTS stay unanswered; probably
+  the home router then sends without RTS.
+- Next: the receive path of the driver for OFDM (gain tables, both chains, radio 2057 rev 14 values)
+  against what the stock driver sets. Until then use a near uplink: with the OpenWrt it works.
