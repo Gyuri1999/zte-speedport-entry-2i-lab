@@ -393,3 +393,25 @@ Read from the microcode in use (ucode30 784.2), not measured:
   under "Ταχύτητα λήψης" switches it off again, for comparing. Computer tests pass,
   with a new case in `tools/test_ht.py`; nothing tried on the air yet.
 - The panel now clears "Αποθηκεύτηκε" as soon as the Wi-Fi form is changed (#120).
+
+### #120 on the router: 802.11n works, the fault stays (2026-12-27)
+
+- #120 in flash, starts, joins the home network as an 802.11n station; frames at MCS 0 to 4
+  arrive, 45 of 45 in many seconds. DNS in blocks of 240: 125, 0, 109, 163, 10, 104;
+  ping 226 to 240. Two downloads: 0 kB. So 802.11g was not the cause.
+- Second by second: ping comes at MCS 0 without RTS nearly always. DNS comes at changing
+  rates: MCS 3 and 4 with an RTS before each frame, 2, 5.5 and 11 Mb/s. Then nothing at all
+  for 3 to 10 s, while the home router acknowledges every question.
+- In the silence with 802.11n: 2000 to 2700 false detections a second instead of 400 to 1000, but no
+  more frames begun, bad PLCP or bad FCS. In the silence with the limit 11: 730 to 950
+  against 350 to 650. Reading, not proven: the answers are sent, in a form
+  whose header our receiver does not take.
+- The home router does not keep to what we announce: with the limit 11 it sent 6 to 36 Mb/s,
+  and before #120 a few frames at MCS 7 and 9 to 11 were counted without any 802.11n of ours.
+- It announces LDPC, short guard interval and STBC (0x51ed), 20 MHz. brcmsmac announces for its
+  N-PHY two streams and short guard interval, and has STBC reception in its code; LDPC is not there.
+- #121 (built, not written): tool `stacap`, 0x and the HT capabilities we announce,
+  from the next association on: 0x000c as in #120, 0x20 short guard interval, 0x100 STBC,
+  0x10000 two streams, 0x20000 no short 802.11b preamble. The end of `htstats` counts received frames
+  with short guard interval, STBC, LDPC, 40 MHz, short preamble.
+  To try in turn: 0x1012c, 0x1002c, 0x2000c, 0x0 (one stream by SM power save).
