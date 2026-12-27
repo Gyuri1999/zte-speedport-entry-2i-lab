@@ -86,6 +86,11 @@ int main(void) { struct kv c = { 0 };
  kv_free(&c); kv_load(&c, conffile); assert(!strcmp(kv_get(&c, "LED_POWER"), "33") && !strcmp(kv_get(&c, "LED_LAN"), ""));
  puts("LAN address: all tests passed"); return 0; }
 '''
+# sysctl setup functions run before callout_startup(): #128 did not start
+K = sys.argv[1] + "/sys/arch/evbmips/bcm63381/"
+for n in ("bcmled.c", "ifgw.c", "machdep.c"):
+    for f in re.findall(r"^SYSCTL_SETUP\(.*?^\}", open(K + n).read(), re.S | re.M):
+        assert not re.search(r"\b(callout|mutex|cv|softint|workqueue|kthread|kmem|malloc|pool)_\w+\(", f), n
 rc = open(D + "rc.router").read()
 sedl = re.search(r's,192\\\.168\\\.1\\\.0/24,\$\{LAN_IP%\.\*\}\.0/24,', rc); assert sedl
 for n, c in (("w", W), ("p", P)):

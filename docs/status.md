@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #126 in flash (27 December). The full
+State of 24 December 2026, **#128 in flash does not start** (27 December): back to stock over the serial console, then #129. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -169,7 +169,12 @@ In this order (decided 24 December 2026).
   too, not tried yet.
 - Stalled downloads from speed.cloudflare.com (TLS up, no answer) are not ours: 7 of 45 through the Speedport,
   5 of 45 at the same time without it. Use other servers as well. Test: `tools/test_lanroute.py`.
-- #128 (built, accepted by the check of the router, **not in flash**): LEDs and buttons (`hw.led`, seven LEDs on
+- #128 was written on 27 December and stops at the start: the sysctl setup of `bcmled.c` called `callout_setfunc()`,
+  which takes a lock that `callout_startup()` makes only afterwards. Found by reading the code, not seen on a
+  console. The check of the router looks at the file, not at whether the kernel runs. Fixed in #129 (not run
+  yet); `tools/test_leds.py` looks for such calls now. Before the next write from the page: a way back without
+  the console.
+- New in #128: LEDs and buttons (`hw.led`, seven LEDs on
   GPIO 31 to 35, 39 and 42, active low, buttons on 37, 38 and 40, from a table in the stock kernel; which LED is
   which is found out with the buttons of the page), the LAN address can be changed in the page, `spwatch -l` shows
   the state on the LEDs and notices a pulled WAN cable (dhcpcd did not: the page went on saying "connected"),
