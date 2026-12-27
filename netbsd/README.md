@@ -2,9 +2,9 @@
 
 Five patches against the `netbsd-11` branch of NetBSD, base commit
 `bd093258827718678b6429ea385e8918c673db29`. Together they give exactly the
-tree of `speedport-bcm63381` at commit `1a28643f6` in the fork
+tree of `speedport-bcm63381` at commit `9101f9e53` in the fork
 [`Gyuri1999/src`](https://github.com/Gyuri1999/src/tree/speedport-bcm63381),
-which has the same work as 109 separate commits. Development happens there;
+which has the same work as 110 separate commits. Development happens there;
 the patches are a snapshot.
 
 | Patch | What it adds |
