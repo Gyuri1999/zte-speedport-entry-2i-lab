@@ -508,10 +508,9 @@ byte de). Same place, home router -59 and -65 dBm on the two chains.
   Speedport sends on the same channel 11. Next: the Speedport 1 to 2 m from the home router and
   away from the OpenWrt, same measurements.
 
-Second place, reported as 1 to 2 m from the home router (2026-12-27, #122, set 5; the router was not switched off):
+Second place, farther than 1 to 2 m from the home router, distance not measured (2026-12-27, #122, set 5; the router was not switched off):
 
 - Two runs of `ab2`: DNS 218, 232, 187 and 179, 201, 174 of 240; ping 236, 240, 212 and 222, 227, 217. Three downloads:
   200 kB each in up to 8 s, 0.2 to 0.3 Mb/s. Better than 127, 134, 5 before, far from good.
-- The signal did not rise: rxdbm still -53 to -71, the best chain changing from frame to frame. At 1 to 2 m about -35 to
-  -45 would be expected. So either the distance is not what we think, or the receiver or an antenna path loses
-  20 dB. Not decided.
+- The signal did not rise: rxdbm still -53 to -71, the best chain changing from frame to frame. This fits the
+  distance, so it says nothing about a fault of the receiver. The test at 1 to 2 m is still to be done.
