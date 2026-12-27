@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #125 in flash (27 December). The full
+State of 24 December 2026, kernel #126 in flash (27 December). The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -162,9 +162,13 @@ In this order (decided 24 December 2026).
   the WAN port has Internet. Without a passphrase it does not open.
 - Fault seen on #125: repeater on a network with the addresses of the LAN (192.168.1.x), then changed to access
   point: the LAN no longer answers ping, DNS or the page; DHCP still answers and the access point is on the air.
-  Cause as read from the code, not yet seen in a route table: dhcpcd had the /24 route and took it away, and
-  the /25 routes were deleted too. #126 (built, not in flash) keeps the /25 routes from the start on, and
-  handles the same addresses on the WAN port as well. Test: `tools/test_lanroute.py`.
+  Cause: dhcpcd had the /24 route and took it away, and the /25 routes were deleted too. #126 (in flash) keeps
+  the /25 routes from the start on. Seen on the router: as a repeater on the home network the /24 is on `bnw0`, back
+  as an access point there is no /24 at all, and ping, DNS and the page work. A host route to the old gateway
+  stays behind (harmless unless a LAN device has that address). The same addresses on the WAN port are handled
+  too, not tried yet.
+- Stalled downloads from speed.cloudflare.com (TLS up, no answer) are not ours: 7 of 45 through the Speedport,
+  5 of 45 at the same time without it. Use other servers as well. Test: `tools/test_lanroute.py`.
 - Tests: `tools/test_spwatch.py`, `tools/test_upnets.py`; the page with `tools/dashboard_mock.py`.
 
 ## Ideas (2026-12-27)

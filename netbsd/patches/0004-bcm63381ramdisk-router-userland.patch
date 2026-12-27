@@ -53,10 +53,10 @@ index 000000000..179ab99bf
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/dhcpcd-hook b/distrib/evbmips/bcm63381ramdisk/dhcpcd-hook
 new file mode 100644
-index 000000000..578baf8c3
+index 000000000..568c49e12
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/dhcpcd-hook
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,83 @@
 +#!/bin/sh
 +#	$NetBSD$
 +#
@@ -85,23 +85,19 @@ index 000000000..578baf8c3
 +		done
 +		mv /etc/resolv.conf.new /etc/resolv.conf
 +	fi
-+	# The network joined over Wi-Fi may use the same addresses as the LAN
-+	# (192.168.1.x is common).  Its /24 route then hides the LAN; two /25
-+	# routes on the LAN side win over it, and only the gateway is reached
-+	# on the Wi-Fi side.  If the gateway has the router's own address
-+	# there is no way out: the dashboard says so.
++	# The network of the uplink, by Wi-Fi or cable, may use the same
++	# addresses as the LAN (192.168.1.x is common).  The two /25 routes of
++	# rc.router keep the LAN reachable then, and only the gateway is
++	# reached on the other side.  If the gateway has the router's own
++	# address there is no way out: the dashboard says so.
 +	clash=no
 +	. /etc/router.conf
 +	lan=${LAN_IP%.*}
-+	if [ "$interface" != wan0 ] && [ "${new_ip_address%.*}" = "$lan" ]; then
++	if [ "${new_ip_address%.*}" = "$lan" ]; then
 +		if [ "$new_routers" = "$LAN_IP" ]; then
 +			clash=fatal
 +		else
 +			clash=yes
-+			route delete -net $lan.0/25 >/dev/null 2>&1
-+			route delete -net $lan.128/25 >/dev/null 2>&1
-+			route add -net $lan.0/25 -iface $LAN_IP >/dev/null
-+			route add -net $lan.128/25 -iface $LAN_IP >/dev/null
 +			# the gateway is inside those: keep it on the Wi-Fi
 +			for r in $new_routers; do
 +				route delete -host $r >/dev/null 2>&1
@@ -459,10 +455,10 @@ index 000000000..d528ad8cc
 +}
 diff --git a/distrib/evbmips/bcm63381ramdisk/rc.router b/distrib/evbmips/bcm63381ramdisk/rc.router
 new file mode 100644
-index 000000000..0b10d43e5
+index 000000000..efb6d0fbb
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/rc.router
-@@ -0,0 +1,606 @@
+@@ -0,0 +1,615 @@
 +#!/bin/sh
 +#	$NetBSD$
 +#
@@ -723,6 +719,16 @@ index 000000000..0b10d43e5
 +	start_dns
 +}
 +
++# The network the Internet comes from may use the addresses of the LAN
++# (192.168.1.x is common).  dhcpcd then takes over the /24 route, and
++# removes it when it goes: the LAN had no route any more, and nothing but
++# DHCP answered.  Two /25 routes win over the /24, whoever has it, and
++# stay for good.
++lan_routes() {
++	route add -net ${LAN_IP%.*}.0/25 -iface $LAN_IP >/dev/null 2>&1
++	route add -net ${LAN_IP%.*}.128/25 -iface $LAN_IP >/dev/null 2>&1
++}
++
 +# Where the Internet comes from: the WAN port, or the Wi-Fi as a client
 +# of another network.  npf and dhcpcd get a copy of their configuration
 +# with that interface in place of wan0.
@@ -734,9 +740,7 @@ index 000000000..0b10d43e5
 +	done
 +	sleep 1
 +	echo $1 > /tmp/uplink
-+	# see dhcpcd-hook: routes that keep the LAN reachable
-+	route delete -net ${LAN_IP%.*}.0/25 >/dev/null 2>&1
-+	route delete -net ${LAN_IP%.*}.128/25 >/dev/null 2>&1
++	lan_routes
 +	echo "state=down" > /tmp/wan.state
 +	rm -f /tmp/uplink2 /tmp/wan2.state
 +	if [ "$2" = second ]; then
@@ -1029,6 +1033,7 @@ index 000000000..0b10d43e5
 +mkdir -p /var/run
 +hostname $HOSTNAME
 +ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
++lan_routes
 +sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
 +# LAN ports that belong to another router (see the dashboard)
 +[ "${PASS_PORTS:-0}" != 0 ] && \
@@ -4229,10 +4234,10 @@ index 000000000..a37c04c8a
 +}
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwebd.html b/distrib/evbmips/bcm63381ramdisk/spwebd.html
 new file mode 100644
-index 000000000..d8262fa16
+index 000000000..bec447047
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwebd.html
-@@ -0,0 +1,872 @@
+@@ -0,0 +1,873 @@
 +<!doctype html>
 +<html lang="el">
 +<head>
@@ -4630,6 +4635,7 @@ index 000000000..d8262fa16
 + e.style.strokeWidth=(2+lv*1.1).toFixed(1);e.style.animationDuration=Math.max(.22,2.6-.5*lv).toFixed(2)+'s'}
 +var ICO={net:'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c-6 6-6 12 0 18M12 3c6 6 6 12 0 18',up:'M3 14h18v6H3zM7 17h.1M11 17h.1M7 14V6M17 14V6',lan:'M5 5h14v10H5zM2 19h20',wifi:'M3 10c5-5 13-5 18 0M6.5 13.5c3-3 8-3 11 0M10 17c1-1 3-1 4 0M12 20h.1'};
 +function health(s){var w=s.wan||{},o=((waD||{}).o||[]).filter(function(x){return x[3]})[0];
++ if(w.clash==='fatal')return ['b','Το άλλο router έχει την ίδια διεύθυνση με το Speedport ('+((s.conf||{}).LAN_IP||'192.168.1.1')+'). Άλλαξέ τη σε εκείνο'];
 + if(w.state!=='up')return ['b',s.wifi_client?'Το Speedport ψάχνει ή συνδέεται στο άλλο Wi-Fi':s.wifi_fallback?'Δεν βρέθηκε το άλλο Wi-Fi. Διάλεξε δίκτυο στην καρτέλα Wi-Fi':'Δεν υπάρχει σύνδεση στη θύρα WAN'];
 + if(waD&&waD.down)return o&&o[2]==='net'?['a','Το άλλο router απαντά, αλλά το internet όχι']:['b','Το άλλο router δεν απαντά'];
 + return waD&&waD.now&&(waD.b||[]).length?['','Η διαδρομή ως το internet δουλεύει']:['?','Μετράει τη σύνδεση…']}
