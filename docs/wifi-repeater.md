@@ -514,3 +514,25 @@ Second place, farther than 1 to 2 m from the home router, distance not measured 
   200 kB each in up to 8 s, 0.2 to 0.3 Mb/s. Better than 127, 134, 5 before, far from good.
 - The signal did not rise: rxdbm still -53 to -71, the best chain changing from frame to frame. This fits the
   distance, so it says nothing about a fault of the receiver. The test at 1 to 2 m is still to be done.
+
+### #123 (built, not written): how our own frames end (2026-12-27)
+
+- The user cannot move the router, so the test at 1 to 2 m is dropped. Measured at the second place:
+  - Sets 5, 3, 0 in turn, four rounds of 3.8 s: 329 of 452, **443 of 443**, 398 of 441. The repeat with 6.6 s:
+    set 5 94, 68, 108, 192 of 192, set 3 0, 63, 167, 156. **So the first result was chance**; no set is better.
+  - Announcing 0x1012c: DNS 146, 104, 141 of 240, four downloads 0 kB. With 0x000c after it: 66, 54, 237, two of four
+    downloads 200 kB. No gain; 0x000c stays.
+- The hint is in the samples with #122: 346 RTS for us, 345 CTS sent, 9 data frames. Either the home router
+  does not take our CTS, or we miss what follows it.
+- The vendor driver for PHY 17 (seen in the emulator, `wlc_phy_workarounds_nphy`) does two things on the transmit side
+  that Linux does not:
+  - TX to RX sequence, first delay 0x46 instead of 8. It lies between "external amplifier off" and "internal amplifier off",
+    so the internal one, which this board uses, stays on longer. Host flag 5 bit 0x1000 goes with
+    it; our microcode does not test that bit.
+  - Host flag 4 bit 0x80, 802.11b from one antenna only, when boardflags2 has 0x1000. Ours is 0x9800, so it applies.
+  - A third, host flag 5 bit 0x100, saves power in the converters and is left out.
+- Idea, **not proven**: the end of our frames is cut, so CTS and ACK in OFDM are not understood. Against it: the OpenWrt
+  heard some of our CTS well, and near it the link works.
+- #123: both on by default; `hw.bnw0.txset` and the tool `txset` 0 to 3 (1 = longer, 2 = one antenna) switch
+  them while running. To do after writing: 0 and 3 in turn, at least 8 phases each, counting data frames after
+  each CTS, not only DNS.

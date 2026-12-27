@@ -23,7 +23,7 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32;
 struct nphy { u16 clip_state[2]; };
 struct sprom { struct { struct { u8 tr_iso; } ghz2; } fem; }; struct bdev { struct sprom *bus_sprom; };
 struct b43_wldev { struct { int rev; struct nphy *n; } phy; void *wl; struct bdev *dev; };
-static u16 P[0x400]; static u8 T[4][0x80]; static int deaf; static u32 T16[0x200]; static int nseq;
+static u16 P[0x400]; static u8 T[4][0x80]; static int deaf; static u32 T16[0x200]; static int nseq, tail;
 #define B43_NTAB32(t,o) (((t)<<10)|(o))
 static void b43_ntab_write(struct b43_wldev *d,u32 o,u32 v){assert(deaf&&o>>10==16);T16[o&1023]=v;}
 #define b43_current_band(w) 0
@@ -38,7 +38,17 @@ static void b43_nphy_stay_in_carrier_search(struct b43_wldev *d,bool on){
  if(on){assert(!deaf++);d->phy.n->clip_state[0]=P[0x2c];d->phy.n->clip_state[1]=P[0x42];P[0x2c]=P[0x42]=0xffff;}
  else{assert(!--deaf);P[0x2c]=d->phy.n->clip_state[0];P[0x42]=d->phy.n->clip_state[1];}}
 static void b43_nphy_force_rf_sequence(struct b43_wldev *d,int s){assert(!deaf);}
-static void b43_nphy_set_rf_sequence(struct b43_wldev *d,u8 c,const u8 *e,const u8 *t,u8 n){assert(deaf&&c==5&&n==3&&!memcmp(e,"\7\x8\xe",3)&&!memcmp(t,"\6\xf\1",3));nseq++;}
+static void b43_nphy_set_rf_sequence(struct b43_wldev *d,u8 c,const u8 *e,const u8 *t,u8 n){assert(deaf);
+ if(c==1){assert(n==7&&!memcmp(e,"\4\3\5\2\1\x8\x1f",7)&&!memcmp(t+1,"\4\4\4\4\6\1",6));tail=t[0];return;}
+ assert(c==5&&n==3&&!memcmp(e,"\7\x8\xe",3)&&!memcmp(t,"\6\xf\1",3));nseq++;}
+#define B43_SHM_SHARED 1
+#define B43_SHM_SH_HOSTF4 0x78
+#define B43_SHM_SH_HOSTF5 0xd4
+#define BNW_TXSET_TAIL 1
+#define BNW_TXSET_CCK1 2
+static u16 M[0x100];
+static u16 b43_shm_read16(struct b43_wldev *d,u16 r,u16 o){assert(!deaf&&r==1);return M[o];}
+static void b43_shm_write16(struct b43_wldev *d,u16 r,u16 o,u16 v){assert(!deaf&&r==1);M[o]=v;}
 ''' + code + r'''
 int main(void){
  struct nphy n; struct sprom sp={{{4}}}; struct bdev bd={&sp}; struct b43_wldev d={{17,&n},0,&bd}; char b[512];
@@ -82,7 +92,10 @@ int main(void){
   assert(bnw_nphy_rxshow(&d,b,sizeof b)==0&&strlen(b)<500);
   assert(bnw_nphy_rxgain(&d,0)==0);memcpy(Px,P0,sizeof P);for(i=0;i<8;i++)Px[wo[i]]=wv[i];
   assert(!memcmp(P,Px,sizeof P)&&!memcmp(T,T0,sizeof T));}
- d.phy.rev=6;assert(bnw_nphy_rxgain(&d,1)==-EOPNOTSUPP);
+ /* end of our frames: other flags stay, every step can be taken back */
+ M[0x78]=0x4001;M[0xd4]=0x0006;
+ for(i=0;i<8;i++){int q=i*3&3;assert(bnw_nphy_txset(&d,q)==0&&tail==(q&1?0x46:8)&&M[0xd4]==(q&1?0x1006:6)&&M[0x78]==(q&2?0x4081:0x4001)&&!deaf);}
+ d.phy.rev=6;assert(bnw_nphy_rxgain(&d,1)==-EOPNOTSUPP&&bnw_nphy_txset(&d,1)==-EOPNOTSUPP);
  puts(b);puts("all right");return 0;}
 '''
 with tempfile.TemporaryDirectory() as t:
