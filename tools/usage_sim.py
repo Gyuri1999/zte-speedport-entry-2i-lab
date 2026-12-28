@@ -28,7 +28,7 @@ PAGES = ["www.google.com", "github.com", "www.wikipedia.org", "www.apple.com",
          "www.netbsd.org", "www.skroutz.gr", "www.in.gr", "www.bbc.com",
          "one.one.one.one", "www.microsoft.com"]
 # pieces of a big file from two unrelated places
-VIDEO = [("proof.ovh.net", "/files/1Gb.dat"),
+VIDEO = [("mirrors.edge.kernel.org", "/pub/linux/kernel/v6.x/linux-6.1.tar.xz"),
          ("cdn.kernel.org", "/pub/linux/kernel/v6.x/linux-6.6.tar.xz")]
 PIECE = 1200000                 # every 5 s: about 2 Mb/s
 KINDS = [("gw", "ping στο router"), ("net", "ping στο internet"),
