@@ -27,3 +27,4 @@ tools/zte-config-utility/
 .claude/
 __pycache__/
 tools/esp32c3_bridge/build/
+tools/esp32_screen/build/

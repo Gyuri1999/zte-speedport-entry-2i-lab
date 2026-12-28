@@ -173,12 +173,15 @@ In this order (decided 24 December 2026).
   which takes a lock that `callout_startup()` makes only afterwards. Found by reading the code, and seen
   on the console the next day: TLB miss at address 0 right after `cpu_startup()`, then a halt. The check of the router looks at the file, not at whether the kernel runs. Fixed in #129, which runs
   from RAM since 28 December; `tools/test_leds.py` looks for such calls now. A way back without the console is in
-  #131 (built, accepted by the check of the router, not in flash): see [recovery.md](recovery.md).
+  #131 (built, accepted by the check of the router) and #132, not in flash: see [recovery.md](recovery.md).
 - New in #128: LEDs and buttons (`hw.led`, seven LEDs on
   GPIO 31 to 35, 39 and 42, active low, buttons on 37, 38 and 40, from a table in the stock kernel; which LED is
   which is found out with the buttons of the page), the LAN address can be changed in the page, `spwatch -l` shows
   the state on the LEDs and notices a pulled WAN cable (dhcpcd did not: the page went on saying "connected"),
   tool `logs`. Test: `tools/test_leds.py`.
+- New in #132: `/api/screen`, state without names or addresses and without the password for a small display on the LAN
+  (`tools/esp32_screen`), off unless turned on in the page. Compiled for ESP32, S3 and C3 and drawn on the PC; not run on
+  a board, and the answer of the router not seen yet.
 - Own access point: with #126, after a change from repeater to access point, a computer got an address and then the
   connection went dead. With #129 from a fresh start it holds: the same computer near the router, 6 times 40 pings with
   each of `txset` 0 and 3 and `rxgain` 0 and 5, 238 of 240 answered, no set better than the other; 96 s of ordinary use as
