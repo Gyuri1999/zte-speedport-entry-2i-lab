@@ -26,7 +26,7 @@ import subprocess, sys, threading, time
 IP_BOUND_IF = 25                # macOS: this interface only
 PAGES = ["www.google.com", "github.com", "www.wikipedia.org", "www.apple.com",
          "www.netbsd.org", "www.skroutz.gr", "www.in.gr", "www.bbc.com",
-         "one.one.one.one", "www.microsoft.com"]
+         "one.one.one.one", "www.debian.org"]
 # pieces of a big file from two unrelated places
 VIDEO = [("mirrors.edge.kernel.org", "/pub/linux/kernel/v6.x/linux-6.1.tar.xz"),
          ("cdn.kernel.org", "/pub/linux/kernel/v6.x/linux-6.6.tar.xz")]
@@ -362,6 +362,10 @@ def main():
         s = Side(i, r)
         s.ip = addr(i)
         sides.append(s)
+    if len(sides) == 2 and sides[0].router == sides[1].router:
+        sys.exit("%s και %s είναι στο ίδιο router (%s), άρα δεν υπάρχει σύγκριση.\n"
+                 "Βάλε το Wi-Fi του υπολογιστή σε άλλο δίκτυο, και ξανατρέξε το."
+                 % (sides[0].iface, sides[1].iface, sides[0].router))
     d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
     os.makedirs(d, exist_ok=True)
     name = os.path.join(d, time.strftime("usage-%Y%m%d-%H%M%S.log"))
