@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, **#128 in flash does not start** (27 December): back to stock over the serial console, then #129. The full
+State of 24 December 2026, stock firmware in flash again (block 425 erased on 28 December), #129 runs from RAM. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -171,16 +171,23 @@ In this order (decided 24 December 2026).
   5 of 45 at the same time without it. Use other servers as well. Test: `tools/test_lanroute.py`.
 - #128 was written on 27 December and stops at the start: the sysctl setup of `bcmled.c` called `callout_setfunc()`,
   which takes a lock that `callout_startup()` makes only afterwards. Found by reading the code, and seen
-  on the console the next day: TLB miss at address 0 right after `cpu_startup()`, then a halt. The check of the router looks at the file, not at whether the kernel runs. Fixed in #129 (not run
-  yet); `tools/test_leds.py` looks for such calls now. Before the next write from the page: a way back without
+  on the console the next day: TLB miss at address 0 right after `cpu_startup()`, then a halt. The check of the router looks at the file, not at whether the kernel runs. Fixed in #129, which runs
+  from RAM since 28 December; `tools/test_leds.py` looks for such calls now. Before the next write from the page: a way back without
   the console.
 - New in #128: LEDs and buttons (`hw.led`, seven LEDs on
   GPIO 31 to 35, 39 and 42, active low, buttons on 37, 38 and 40, from a table in the stock kernel; which LED is
   which is found out with the buttons of the page), the LAN address can be changed in the page, `spwatch -l` shows
   the state on the LEDs and notices a pulled WAN cable (dhcpcd did not: the page went on saying "connected"),
   tool `logs`. Test: `tools/test_leds.py`.
-- Open: own access point with #126: a computer got an address, then the connection went dead; 435 of 1842
-  frames from stations came twice (they do not hear our ACKs), many of ours failed. Cause not known.
+- Own access point: with #126, after a change from repeater to access point, a computer got an address and then the
+  connection went dead. With #129 from a fresh start it holds: the same computer near the router, 6 times 40 pings with
+  each of `txset` 0 and 3 and `rxgain` 0 and 5, 238 of 240 answered, no set better than the other; 96 s of ordinary use as
+  good as over the cable. So the change of mode is suspected, not the sets. To be repeated on purpose. (The "dup"
+  count of `starx` also counts frames of others; it says nothing about our ACKs.)
+- Port 4 (index 3): plugged in after the start from RAM it had link at 100 Mb/s, sent, and received nothing, not even
+  after new autonegotiation; the same cable in port 2 worked at once. With #126 from flash it had worked. Not explained.
+- A pulled WAN cable: dhcpcd on NetBSD takes a lost carrier for roaming and keeps the address (`if_roaming()`),
+  reason `NOCARRIER_ROAMING`; `rc.router wanlost` covers it.
 - Tests: `tools/test_spwatch.py`, `tools/test_upnets.py`; the page with `tools/dashboard_mock.py`.
 
 ## Ideas (2026-12-27)
