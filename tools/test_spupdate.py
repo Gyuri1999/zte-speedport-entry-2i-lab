@@ -94,7 +94,8 @@ S1, H1 = mkslot.SLOT[1], mkslot.SLOT[1] + mkslot.HEADOFF + B
 
 
 def outside_same(f, base=flash):
-    return f[:S1] == base[:S1] and f[H1:] == base[H1:]
+    L = 900 * B         # the log of the first stage, see test_twoslots.py
+    return f[:S1] == base[:S1] and f[H1:L] == base[H1:L] and f[L + B:] == base[L + B:]
 
 
 ok("before: stock starts", starts(flash) == STOCK)
@@ -135,7 +136,7 @@ r, f, s, n = run(good, SIM_BAD=289)
 ok("refused: bad block in the kernel area", r == 1 and f == flash and "error=badblock" in s)
 
 # power cut at every step
-total = 1 + ((0x20 + len(cn) + B - 1) // B) * 65 + 65
+total = 1 + ((0x20 + len(cn) + B - 1) // B) * 65 + 1 + 65
 def cut(i, base):
     r, f, s, n = run(good, base=base, SIM_CUT=i)
     st = starts(f)

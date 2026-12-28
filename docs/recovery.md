@@ -20,6 +20,21 @@ have been used on the real router.
 If the loader stops with `copying kernel: CX`, the image was too large. Pull
 the plug; nothing was written.
 
+## Two systems in slot 1
+
+From #131 on (tested on the PC and in an emulator, not yet on the router).
+
+- An update keeps the system that runs: it goes to block 352, behind the new one at 288.
+- The first stage starts a new system three times at most, with the hardware watchdog (80 s) running. NetBSD stops
+  the watchdog and writes "ok" once the web page answers (`rc.router confirm`). Then nothing is written any more.
+- After three tries without "ok" the one before is started, until the next update. Without one, the head of slot 1 is
+  erased and the stock firmware starts.
+- "Γύρνα στην προηγούμενη" in the page does the same by hand (`spupdate back`); `spupdate info` shows the state.
+- The records are in block 900. If they cannot be read or written the newest system is started, as before.
+- Not covered: a first stage that hangs, and the first update to #131 itself, which the older `spupdate` writes.
+
+Source: `loader/stage1/bootlog.c`, `spupdate.c`. Test: `tools/test_twoslots.py`.
+
 ## Never
 
 - write CFE (blocks 0–16) or slot 0 (120–257);

@@ -62,10 +62,11 @@ reloc:	lui	$t0, 0x8000
 	jr	$t9
 	 nop
 
-/* void jump_to(entry): flush both caches, enter the kernel */
+/* void jump_to(entry, arg): flush both caches, enter with arg in a0 */
 	.globl	jump_to
 jump_to:
 	move	$t8, $a0
+	move	$t7, $a1
 	lui	$t0, 0x8000
 	lui	$t1, 0x8000
 	ori	$t1, $t1, 0x8000
@@ -87,7 +88,7 @@ jump_to:
 	bne	$t0, $t1, 9b
 	 nop
 	sync
-	move	$a0, $zero
+	move	$a0, $t7
 	move	$a1, $zero
 	move	$a2, $zero
 	move	$a3, $zero

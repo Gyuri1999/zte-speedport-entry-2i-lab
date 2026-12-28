@@ -11,10 +11,15 @@
  * version head of the slot it was started from), so that CFE finds only
  * the stock version at the next power-on.
  *
+ * With two systems in the slot (bootlog.h) the one before is started when
+ * the new one does not come up in three tries; each of these is watched by
+ * the hardware watchdog, so nobody has to switch the router off.
+ *
  * ERASE_BLOCK is that block.  959 is the scratch block of the test window
  * (RAM test, nothing of value there).  425 is the slot 1 head.
  */
 #include "stage1.h"
+#include "bootlog.h"
 
 #ifndef ERASE_BLOCK
 #error ERASE_BLOCK
@@ -27,7 +32,17 @@
 #define	UART_MCTL	0xb0000288u
 #define	UART_FIFO	0xb0000294u
 #define	WDT_CTL		0xb00000ecu
+#define	WDT_COUNT	0xb00000e8u
 #define	SOFTRST		0xb00000f4u
+/*
+ * 80 s at 50 MHz.  NetBSD knows by this very value that the watchdog is
+ * ours: machdep.c leaves it running until the system has come up.
+ */
+#define	WDT_WATCH	4000000000u
+#define	CHAINED		0x53504348u	/* "SPCH", first argument of main() */
+#define	B_BUF		0x82000000u	/* the packed B; free at this time */
+#define	B_LOAD		0x80010000u
+#define	B_MAX		0x007f0000u
 #define	COUNT_HZ	300000000u
 
 #define	HS		0xb0001000u
@@ -58,9 +73,9 @@ struct payload {		/* big endian, written by mkimage.py */
 #define	PAYLOAD_MAGIC	0x53504250u
 
 extern uint8_t _start[], _payload[], __bss_start[], __bss_end[];
-void	jump_to(uint32_t) __attribute__((noreturn));
+void	jump_to(uint32_t, uint32_t) __attribute__((noreturn));
 uint32_t read_count(void);
-void	main(void) __attribute__((noreturn));
+void	main(uint32_t) __attribute__((noreturn));
 
 static uint16_t probs[LZMA_NPROBS];
 static uint32_t crctab[256];
@@ -230,7 +245,7 @@ flash_ok(void)
 	uint32_t global;
 
 #ifdef QEMU_TEST
-	return 0;
+	return 1;
 #endif
 	hs_show();
 	REG(HS_INT_MASK) = 0;
@@ -254,6 +269,194 @@ flash_ok(void)
 	puthex((uint32_t)feature(0xa0), 2);
 	putc('\n');
 	return 1;
+}
+
+static int
+wait_ready(int tries)
+{
+	int i, st;
+
+	for (i = 0; i < tries; i++) {
+		if ((st = feature(0xc0)) < 0)
+			return -1;
+		if ((st & ST_BUSY) == 0)
+			return st;
+		udelay(10);
+	}
+	return -1;
+}
+
+#ifdef QEMU_TEST
+/* tests: blocks 352 to 425 at 64 MB in the memory, then block 900 */
+static volatile uint8_t *
+qemu_page(int page)
+{
+	const int block = page / 64;
+
+	return (volatile uint8_t *)0xa4000000u + (uint32_t)(((block == 900 ?
+	    426 : block) - 352) * 64 + page % 64) * 2048;
+}
+#endif
+
+/* n bytes from the start of a page */
+static int
+page_read(int page, uint8_t *buf, size_t n)
+{
+#ifdef QEMU_TEST
+	volatile uint8_t *q = qemu_page(page);
+
+	while (n-- > 0)
+		*buf++ = *q++;
+	return 0;
+#endif
+	uint8_t cmd[4];
+	size_t off, k;
+	int st;
+
+	cmd[0] = 0x13; cmd[1] = 0;
+	cmd[2] = (uint8_t)(page >> 8); cmd[3] = (uint8_t)page;
+	if (spi(cmd, 4, NULL, 0) != 0 || (st = wait_ready(2000)) < 0 ||
+	    (st & 0x20) != 0)		/* ECC: could not be corrected */
+		return -1;
+	for (off = 0; off < n; off += k) {
+		k = n - off < 256 ? n - off : 256;
+		cmd[0] = 0x03; cmd[1] = (uint8_t)(off >> 8);
+		cmd[2] = (uint8_t)off; cmd[3] = 0;
+		if (spi(cmd, 4, buf + off, k) != 0)
+			return -1;
+	}
+	return 0;
+}
+
+/* CFE turns the ECC of the chip off; NetBSD and we want it on */
+static int
+ecc_on(void)
+{
+#ifdef QEMU_TEST
+	return 0;
+#endif
+	const uint8_t cmd[3] = { 0x1f, 0xb0, 0x18 };
+
+	if (feature(0xb0) == 0x18)
+		return 0;
+	if (spi(cmd, 3, NULL, 0) != 0)
+		return -1;
+	return feature(0xb0) == 0x18 ? 0 : -1;
+}
+
+static int	set_protection(uint8_t);
+
+/* for bootlog.c; the only pages this program writes are those of block 900 */
+int
+bl_read(int page, uint8_t *buf)
+{
+
+	return page_read(BL_BLOCK * 64 + page, buf, BL_SIZE);
+}
+
+int
+bl_program(int page, const uint8_t *buf)
+{
+	const uint8_t wren = 0x06, wrdi = 0x04;
+	const int p = BL_BLOCK * 64 + page;
+	uint8_t cmd[3 + BL_SIZE], back[BL_SIZE];
+	int i, st;
+
+	if (page < 1 || page >= BL_PAGES || p / 64 != BL_BLOCK)
+		return -1;
+#ifdef QEMU_TEST
+	for (i = 0; i < BL_SIZE; i++)
+		qemu_page(p)[i] = buf[i];
+	return 0;
+#endif
+	if (feature(0xa0) != 0 && set_protection(0) != 0)
+		return -1;
+	if (spi(&wren, 1, NULL, 0) != 0)
+		return -1;
+	cmd[0] = 0x02; cmd[1] = 0; cmd[2] = 0;	/* the rest becomes ff */
+	for (i = 0; i < BL_SIZE; i++)
+		cmd[3 + i] = buf[i];
+	st = feature(0xc0);
+	if (st < 0 || (st & (ST_WEL | ST_BUSY)) != ST_WEL ||
+	    spi(cmd, sizeof(cmd), NULL, 0) != 0) {
+		(void)spi(&wrdi, 1, NULL, 0);
+		return -1;
+	}
+	cmd[0] = 0x10; cmd[1] = 0;
+	cmd[2] = (uint8_t)(p >> 8); cmd[3] = (uint8_t)p;
+	if (spi(cmd, 4, NULL, 0) != 0) {
+		(void)spi(&wrdi, 1, NULL, 0);
+		return -1;
+	}
+	if ((st = wait_ready(1000)) < 0 || (st & 0x08) != 0)
+		return -1;
+	if (bl_read(page, back) != 0)
+		return -1;
+	for (i = 0; i < BL_SIZE; i++)
+		if (back[i] != buf[i])
+			return -1;
+	return 0;
+}
+
+int
+bl_head_crc(uint32_t *crc)
+{
+	uint8_t h[64];
+
+	if (page_read(425 * 64, h, sizeof(h)) != 0)
+		return -1;
+	*crc = (uint32_t)h[0x3c] << 24 | (uint32_t)h[0x3d] << 16 |
+	    (uint32_t)h[0x3e] << 8 | h[0x3f];
+	return 0;
+}
+
+uint32_t
+bl_crc32(const uint8_t *p, size_t n)
+{
+
+	return crc32(p, n);
+}
+
+/*
+ * Start B.  It is a whole image with a first stage of its own; that one is
+ * told that it was started from here and does not look at the log.
+ * Returns when B is no good.
+ */
+static void
+start_b(const struct bl_b *b)
+{
+	uint8_t *in = (uint8_t *)B_BUF;
+	const uint8_t *img = (const uint8_t *)B_LOAD;
+	uint32_t off, raw;
+	int r;
+
+	puts("spboot1: reading the system before it ");
+	for (off = 0; off < b->len; off += 2048) {
+		if (page_read((int)((b->addr + off) / 2048), in + off, 2048)
+		    != 0) {
+			puts(" read error\n");
+			return;
+		}
+		if (off % 0x40000 == 0)
+			putc('.');
+	}
+	putc('\n');
+	/* load address, entry, length; then the stream as CFE takes it */
+	raw = (uint32_t)in[17] | (uint32_t)in[18] << 8 |
+	    (uint32_t)in[19] << 16 | (uint32_t)in[20] << 24;
+	if (crc32(in, b->len) != b->crc || raw < 1024 || raw > B_MAX) {
+		puts("spboot1: it is damaged\n");
+		return;
+	}
+	r = lzma_decode(in + 25, b->len - 25, in[12], (uint8_t *)B_LOAD, raw,
+	    probs, LZMA_NPROBS);
+	if (r != 0 || *(const uint32_t *)(img + 8) != 0x53504231u) {
+		puts("spboot1: it does not unpack\n");
+		return;
+	}
+	puts("spboot1: starting it\n");
+	udelay(20000);
+	jump_to(B_LOAD, CHAINED);
 }
 
 static int
@@ -563,6 +766,9 @@ back_to_stock(int flash)
 {
 	int r;
 
+#ifdef QEMU_TEST
+	stop("spboot1: (stock)\n");
+#endif
 	puts("\nspboot1: erasing flash block ");
 	puthex(ERASE_BLOCK, 3);
 	puts(" (hex)\n");
@@ -596,17 +802,19 @@ back_to_stock(int flash)
 }
 
 void
-main(void)
+main(uint32_t from)
 {
 	static const char word[] = "stock";
 	const struct payload *ph = (const struct payload *)_payload;
 	const uint8_t *comp = (const uint8_t *)(ph + 1);
 	uint32_t i, j, c, t0;
-	int flash, r, got = 0, ch, secs;
+	int flash, r, got = 0, ch, secs, tries, watch = 0;
+	struct bl_b b;
 
 #ifndef QEMU_TEST
 	REG(WDT_CTL) = 0xee00;
 	REG(WDT_CTL) = 0x00ee;
+	REG(WDT_COUNT) = 0;
 #endif
 	for (i = (uint32_t)__bss_start; i < (uint32_t)__bss_end; i += 4)
 		*(uint32_t *)i = 0;
@@ -650,6 +858,29 @@ main(void)
 		}
 	}
 	putc('\n');
+
+	if (from == CHAINED)
+		puts("spboot1: started in place of a newer system\n");
+	else if (flash && ecc_on() == 0) {
+		switch (bl_choose(&b, &tries)) {
+		case BL_START_A:
+			break;
+		case BL_START_A_WATCHED:
+			puts("spboot1: new system, try ");
+			putc('0' + tries);
+			puts(" of 3\n");
+			watch = 1;
+			break;
+		case BL_START_B:
+			puts("spboot1: the new system did not come up\n");
+			start_b(&b);
+			/* FALLTHROUGH */
+		case BL_START_STOCK:
+			puts("spboot1: back to the stock firmware\n");
+			back_to_stock(flash);
+			break;
+		}
+	}
 boot:
 #ifndef QEMU_TEST
 	diagnose();
@@ -709,7 +940,14 @@ boot:
 	c0_set_status(0);
 #endif
 	udelay(20000);			/* let the UART drain */
-	jump_to(ph->entry);
+#ifndef QEMU_TEST
+	if (watch) {
+		REG(WDT_COUNT) = WDT_WATCH;
+		REG(WDT_CTL) = 0xff00;
+		REG(WDT_CTL) = 0x00ff;
+	}
+#endif
+	jump_to(ph->entry, 0);
 }
 
 /* the compiler may call these */

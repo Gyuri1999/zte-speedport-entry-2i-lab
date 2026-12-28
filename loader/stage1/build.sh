@@ -41,8 +41,9 @@ CFLAGS="-EB -march=mips32 -msoft-float -G 0 -fno-pic -mno-abicalls
 BUILD="$MODE $(date +%Y-%m-%d\ %H:%M)"
 ${X}gcc $CFLAGS $DEFS -DBUILD="\"$BUILD\"" -c -o $O/s1_main.o main.c
 ${X}gcc $CFLAGS -c -o $O/s1_lzma.o lzma.c
+${X}gcc $CFLAGS -c -o $O/s1_bootlog.o bootlog.c
 ${X}gcc $CFLAGS -c -o $O/s1_start.o start.S
-${X}ld -EB -T link.ld -o $O/spboot1-$MODE.elf $O/s1_start.o $O/s1_main.o $O/s1_lzma.o
+${X}ld -EB -T link.ld -o $O/spboot1-$MODE.elf $O/s1_start.o $O/s1_main.o $O/s1_lzma.o $O/s1_bootlog.o
 ${X}objcopy -O binary -j .text $O/spboot1-$MODE.elf $O/spboot1-$MODE.bin
 # pad to the payload address
 python3 -I -c "
