@@ -182,7 +182,9 @@ In this order (decided 24 December 2026).
 - Own access point: with #126, after a change from repeater to access point, a computer got an address and then the
   connection went dead. With #129 from a fresh start it holds: the same computer near the router, 6 times 40 pings with
   each of `txset` 0 and 3 and `rxgain` 0 and 5, 238 of 240 answered, no set better than the other; 96 s of ordinary use as
-  good as over the cable. So the change of mode is suspected, not the sets. To be repeated on purpose. (The "dup"
+  good as over the cable. The change of mode was repeated on purpose with #129
+  from flash (access point, repeater on the home network, access point): 280 of 280 pings in 170 s, so it is not that
+  either. Next: the station leaves for some minutes and comes back; no Internet on the WAN port as then. (The "dup"
   count of `starx` also counts frames of others; it says nothing about our ACKs.)
 - Port 4 (index 3): plugged in after the start from RAM it had link at 100 Mb/s, sent, and received nothing, not even
   after new autonegotiation; the same cable in port 2 worked at once. With #126 from flash it had worked. Not explained.
