@@ -23,7 +23,7 @@ int main(void) { u8g2_t u[3];
   out(&u[k], &m); m.page = 1; out(&u[k], &m); m.page = 2; out(&u[k], &m); m.page = 0;
   m.inet = 0; m.since = 95; out(&u[k], &m); m.wifi = 3; m.tick = 10; out(&u[k], &m); m.inet = 1; m.wifi = 1; out(&u[k], &m);
   m.inet = 2; m.upd = 62; out(&u[k], &m); m.upd = -1; m.net = NET_NOANSWER; out(&u[k], &m);
-  m.net = NET_OFF; out(&u[k], &m); m.net = NET_SETUP; strcpy(m.ap, "Speedport-screen"); strcpy(m.pass, "48210957"); out(&u[k], &m); } return 0; }
+  m.net = NET_OFF; out(&u[k], &m); m.net = NET_SETUP; strcpy(m.ap, "SP-screen"); strcpy(m.pass, "48210957"); out(&u[k], &m); } return 0; }
 '''
 with tempfile.TemporaryDirectory() as t:
     open(t + "/p.c", "w").write("#include <string.h>\n" + C)

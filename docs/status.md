@@ -180,8 +180,8 @@ In this order (decided 24 December 2026).
   the state on the LEDs and notices a pulled WAN cable (dhcpcd did not: the page went on saying "connected"),
   tool `logs`. Test: `tools/test_leds.py`.
 - New in #132: `/api/screen`, state without names or addresses and without the password for a small display on the LAN
-  (`tools/esp32_screen`), off unless turned on in the page. Compiled for ESP32, S3 and C3 and drawn on the PC; not run on
-  a board, and the answer of the router not seen yet.
+  (`tools/esp32_screen`), off unless turned on in the page. Compiled for ESP32, S3 and C3 and drawn on the PC; it runs
+  on an ESP32-C3 with a 72x40 display, which is the serial adapter at the same time; the answer of the router not seen yet.
 - Own access point: with #126, after a change from repeater to access point, a computer got an address and then the
   connection went dead. With #129 from a fresh start it holds: the same computer near the router, 6 times 40 pings with
   each of `txset` 0 and 3 and `rxgain` 0 and 5, 238 of 240 answered, no set better than the other; 96 s of ordinary use as

@@ -14,6 +14,11 @@
  *   arduino-cli compile --fqbn esp32:esp32:esp32 tools/esp32_screen
  *   esp32:esp32:esp32s3:CDCOnBoot=cdc   esp32:esp32:esp32c3:CDCOnBoot=cdc
  *
+ * On an ESP32-C3 it is the serial adapter for the console of the router at
+ * the same time, as tools/esp32c3_bridge: GND to GND, GPIO 20 and 21 to RX
+ * and TX in either order, nothing else.  Everything on USB is the console
+ * then, so the commands below do not exist there.
+ *
  * The pins of the display are looked for; if they are not found, type them
  * on the serial monitor (115200): "pins SDA SCL".  "setup" starts the setup.
  */
@@ -33,6 +38,10 @@
 #endif
 #define POLL 2000               /* ms */
 #define TURN 6000               /* ms for a page */
+
+#if CONFIG_IDF_TARGET_ESP32C3
+#define BRIDGE 1
+#endif
 
 struct Pins { int8_t sda, scl, rst, vext; };
 static const Pins PINS[] = {
@@ -60,6 +69,49 @@ static uint32_t nextPoll, nextDraw, turned, stateAt, lastAt, wifiAt;
 static uint64_t lastRx, lastTx;
 static int fails;
 static bool have;
+
+#ifdef BRIDGE
+/* ---- the console of the router ---- */
+
+static const int LINE[2] = { 20, 21 };
+static volatile uint32_t edges[2];
+static void IRAM_ATTR edge0() { edges[0]++; }
+static void IRAM_ATTR edge1() { edges[1]++; }
+
+/* a task of its own: the requests of the display may take seconds */
+static void bridge(void *) {
+  uint8_t b[256];
+  int n, r = -1;
+
+  pinMode(LINE[0], INPUT);
+  pinMode(LINE[1], INPUT);
+  delay(300);
+  attachInterrupt(LINE[0], edge0, FALLING);
+  attachInterrupt(LINE[1], edge1, FALLING);
+  /* both are inputs until one of them shows traffic: the router's TX */
+  while (r < 0) {
+    uint32_t p = edges[0], q = edges[1];
+    r = p >= 40 && p > 4 * q ? 0 : q >= 40 && q > 4 * p ? 1 : -1;
+    while (Serial.available()) Serial.read();
+    delay(2);
+  }
+  detachInterrupt(LINE[0]);
+  detachInterrupt(LINE[1]);
+  Serial1.setRxBufferSize(16384);
+  Serial1.begin(115200, SERIAL_8N1, LINE[r], LINE[!r]);
+  Serial.printf("\r\n[bridge] router TX on GPIO%d, RX on GPIO%d\r\n", LINE[r], LINE[!r]);
+  for (;;) {
+    bool any = false;
+    while ((n = Serial1.available()) > 0) {
+      n = Serial1.read(b, min(n, (int)sizeof(b)));
+      Serial.write(b, n);
+      any = true;
+    }
+    while (Serial.available() && Serial1.availableForWrite()) { Serial1.write(Serial.read()); any = true; }
+    if (!any) delay(1); else taskYIELD();
+  }
+}
+#endif
 
 /* ---- display ---- */
 
@@ -181,7 +233,7 @@ static void setupSave() {
 
 static void setupStart() {
   m.net = NET_SETUP;
-  strcpy(m.ap, "Speedport-screen");
+  strcpy(m.ap, "SP-screen");
   snprintf(m.pass, sizeof(m.pass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
   WiFi.disconnect(true);
   WiFi.mode(WIFI_AP_STA);       /* STA for the list of networks */
@@ -191,7 +243,7 @@ static void setupStart() {
   web.on("/save", HTTP_POST, setupSave);
   web.onNotFound([] { web.sendHeader("Location", "http://192.168.4.1/"); web.send(302); });
   web.begin();
-  Serial.println("Ρύθμιση: δίκτυο Speedport-screen, ο κωδικός είναι στην οθόνη, http://192.168.4.1/");
+  Serial.println("Ρύθμιση: δίκτυο SP-screen, ο κωδικός είναι στην οθόνη, http://192.168.4.1/");
   if (oled == nullptr) Serial.printf("κωδικός %s\n", m.pass);
 }
 
@@ -269,6 +321,7 @@ static void button() {
 }
 
 static void console() {
+#ifndef BRIDGE
   static String l;
   while (Serial.available()) {
     char c = Serial.read();
@@ -279,10 +332,19 @@ static void console() {
     } else if (l == "setup" && m.net != NET_SETUP) setupStart();
     l = "";
   }
+#endif
 }
 
 void setup() {
+#ifdef BRIDGE
+  Serial.setRxBufferSize(1024);
+  Serial.setTxBufferSize(8192);
+#endif
   Serial.begin(115200);
+#ifdef BRIDGE
+  Serial.setTxTimeoutMs(5);
+  xTaskCreate(bridge, "bridge", 4096, nullptr, 3, nullptr);
+#endif
   delay(300);
   pinMode(BUTTON, INPUT_PULLUP);
   prefs.begin("screen", false);

@@ -181,8 +181,12 @@ screen_draw(u8g2_t *u, const Model *m)
 		} else {
 			/* small ones take turns */
 			u8g2_SetFont(u, SMALL);
-			center(u, 0, w, h / 2 - 2, m->tick / 12 % 2 ? "192.168." : "WPA2");
-			center(u, 0, w, h / 2 + 12, m->tick / 12 % 2 ? "4.1" : m->pass);
+			const int k = m->tick / 12 % 3;
+
+			center(u, 0, w, h / 2 - 2, k == 0 ? "Wi-Fi" :
+			    k == 1 ? "password" : "192.168.");
+			center(u, 0, w, h / 2 + 12, k == 0 ? m->ap :
+			    k == 1 ? m->pass : "4.1");
 		}
 		return;
 	}
@@ -228,7 +232,8 @@ screen_draw(u8g2_t *u, const Model *m)
 				span(a, sizeof(a), m->since);
 				u8g2_SetFont(u, SMALL);
 				center(u, 0, w, 33, a);
-			}
+			} else if (u8g2_GetUTF8Width(u, more) <= w)
+				center(u, 0, w, 33, more);
 		}
 		return;
 	}
