@@ -16,7 +16,8 @@
  *
  * On an ESP32-C3 it is the serial adapter for the console of the router at
  * the same time, as tools/esp32c3_bridge: GND to GND, GPIO 20 and 21 to RX
- * and TX in either order, nothing else.  Everything on USB is the console
+ * and TX in either order, nothing else (the order is kept; to change it,
+ * erase the flash of the board).  Everything on USB is the console
  * then, so the commands below do not exist there.
  *
  * The pins of the display are looked for; if they are not found, type them
@@ -81,7 +82,9 @@ static void IRAM_ATTR edge1() { edges[1]++; }
 /* a task of its own: the requests of the display may take seconds */
 static void bridge(void *) {
   uint8_t b[256];
-  int n, r = -1;
+  Preferences mine;
+  mine.begin("bridge", false);
+  int n, saved = mine.getInt("rx", -1), r = saved;     /* as last time */
 
   pinMode(LINE[0], INPUT);
   pinMode(LINE[1], INPUT);
@@ -91,12 +94,13 @@ static void bridge(void *) {
   /* both are inputs until one of them shows traffic: the router's TX */
   while (r < 0) {
     uint32_t p = edges[0], q = edges[1];
-    r = p >= 40 && p > 4 * q ? 0 : q >= 40 && q > 4 * p ? 1 : -1;
+    r = p >= 12 && p > 4 * q ? 0 : q >= 12 && q > 4 * p ? 1 : -1;
     while (Serial.available()) Serial.read();
     delay(2);
   }
   detachInterrupt(LINE[0]);
   detachInterrupt(LINE[1]);
+  if (r != saved) mine.putInt("rx", r);
   Serial1.setRxBufferSize(16384);
   Serial1.begin(115200, SERIAL_8N1, LINE[r], LINE[!r]);
   Serial.printf("\r\n[bridge] router TX on GPIO%d, RX on GPIO%d\r\n", LINE[r], LINE[!r]);
