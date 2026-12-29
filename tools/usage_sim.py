@@ -20,7 +20,7 @@ summary comes at the end or with Ctrl-C.  Nothing is changed on the router
 and no password is needed.  About 1 GB an hour for each interface; -l leaves
 the video out (about 150 MB).
 """
-import argparse, http.client, os, random, select, signal, socket, ssl, struct
+import argparse, fcntl, http.client, os, random, select, signal, socket, ssl, struct
 import subprocess, sys, threading, time
 
 IP_BOUND_IF = 25                # macOS: this interface only
@@ -368,6 +368,13 @@ def main():
                  % (sides[0].iface, sides[1].iface, sides[0].router))
     d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
     os.makedirs(d, exist_ok=True)
+    # two at once load the line twice, and neither says anything about it
+    global only
+    only = open(os.path.join(d, ".usage.lock"), "w")
+    try:
+        fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("Τρέχει ήδη ένα σε άλλη καρτέλα. Σταμάτα εκείνο πρώτα με Ctrl-C.")
     name = os.path.join(d, time.strftime("usage-%Y%m%d-%H%M%S.log"))
     log = open(name, "w")
     print("Μέσω %s, router %s, %g λεπτά. Σταματάει με Ctrl-C.\nΚαταγραφή: %s" %
