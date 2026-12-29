@@ -22,7 +22,8 @@ the plug; nothing was written.
 
 ## Two systems in slot 1
 
-From #131 on (tested on the PC and in an emulator, not yet on the router).
+From #131 on. The first stage and #132 run on the router; the return to the system before has been tested on the PC and
+in an emulator only.
 
 - An update keeps the system that runs: it goes to block 352, behind the new one at 288.
 - The first stage starts a new system three times at most, with the hardware watchdog (80 s) running. NetBSD stops
