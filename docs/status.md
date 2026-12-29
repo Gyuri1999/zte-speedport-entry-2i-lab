@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #132 in flash (29 December). The full
+State of 24 December 2026, kernel #133 in flash (29 December), #132 kept behind it. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -188,8 +188,8 @@ In this order (decided 24 December 2026).
   in a LAN port `bcmeth0` had no link, NetBSD marked the LAN address as detached, and the router no longer answered
   ARP, ping, DNS or the page on the Wi-Fi, while forwarding went on. LAN cable out 23:27:09, router silent from 23:27:15,
   Internet through it still fine; back in the same second as the next LAN link. Not the change of mode, not the
-  receiver or transmitter sets, not the station: all that was tested with a cable plugged in. #133 (built, not in flash)
-  keeps the link of `bcmeth0` up. Until then: leave a cable in a LAN port.
+  receiver or transmitter sets, not the station: all that was tested with a cable plugged in. #133 (in
+  flash) keeps the link of `bcmeth0` up; to be seen with the cable really out.
 - Port 4 (index 3): plugged in after the start from RAM it had link at 100 Mb/s, sent, and received nothing, not even
   after new autonegotiation; the same cable in port 2 worked at once. With #126 from flash it had worked. Not explained.
 - A pulled WAN cable: dhcpcd on NetBSD takes a lost carrier for roaming and keeps the address (`if_roaming()`),
