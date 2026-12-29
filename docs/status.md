@@ -184,15 +184,12 @@ In this order (decided 24 December 2026).
   (`tools/esp32_screen`), off unless turned on in the page. Compiled for ESP32, S3 and C3 and drawn on the PC; it runs
   on an ESP32-C3 with a 72x40 display, which is the serial adapter at the same time; the router answers
   (#132, 404 while it is turned off).
-- Own access point: with #126, after a change from repeater to access point, a computer got an address and then the
-  connection went dead. With #129 from a fresh start it holds: the same computer near the router, 6 times 40 pings with
-  each of `txset` 0 and 3 and `rxgain` 0 and 5, 238 of 240 answered, no set better than the other; 96 s of ordinary use as
-  good as over the cable. The change of mode was repeated on purpose with #129
-  from flash (access point, repeater on the home network, access point): 280 of 280 pings in 170 s, so it is not that
-  either. The station away for 5 minutes and back: joined at the first try, 239 of the
-  first 240 pings. The dead connection of #126 is not explained and has not come back; not tried: no Internet on the
-  WAN port, as then. (The "dup"
-  count of `starx` also counts frames of others; it says nothing about our ACKs.)
+- **Dead access point, solved** (first seen with #126, found on 29 December from the log of the ESP32): without any cable
+  in a LAN port `bcmeth0` had no link, NetBSD marked the LAN address as detached, and the router no longer answered
+  ARP, ping, DNS or the page on the Wi-Fi, while forwarding went on. LAN cable out 23:27:09, router silent from 23:27:15,
+  Internet through it still fine; back in the same second as the next LAN link. Not the change of mode, not the
+  receiver or transmitter sets, not the station: all that was tested with a cable plugged in. #133 (built, not in flash)
+  keeps the link of `bcmeth0` up. Until then: leave a cable in a LAN port.
 - Port 4 (index 3): plugged in after the start from RAM it had link at 100 Mb/s, sent, and received nothing, not even
   after new autonegotiation; the same cable in port 2 worked at once. With #126 from flash it had worked. Not explained.
 - A pulled WAN cable: dhcpcd on NetBSD takes a lost carrier for roaming and keeps the address (`if_roaming()`),

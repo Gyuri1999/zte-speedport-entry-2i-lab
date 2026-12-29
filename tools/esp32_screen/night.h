@@ -26,6 +26,9 @@ probe_add(Probe *p, bool ok, uint32_t ms, uint32_t now, char *b, size_t n)
 {
 	p->sent++;
 	p->all++;
+	/* an answer after a long silence comes with a time of nonsense */
+	if (ms > 10000)
+		ms = 0;
 	if (ok) {
 		p->okn++;
 		p->ms += ms;

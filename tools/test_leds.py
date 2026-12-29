@@ -30,6 +30,7 @@ int main(void) {
  assert(!wan_link(false, true) && !wan_link(false, true) && wan_link(false, true) == 1);
  for (int k = 0; k < 9; k++) assert(!wan_link(false, false));
  assert(wan_link(true, false) == 2 && !wan_link(true, false));
+ assert(!lan_cable("- - - -", 1) && lan_cable("100F - - -", 1) && !lan_cable("- 100F - -", 1) && lan_cable("- 100F - 10H", 1) && !lan_cable("", 1) && lan_cable("- - - 100F", -1));
  FILE *f = fopen("u.t", "w"); fputs("step=write\npct=50\n", f); fclose(f);
  assert(has("u.t", "step=write") && !has("u.t", "step=head") && !has("none", "x"));
  puts("LEDs"); return 0; }
@@ -86,6 +87,10 @@ int main(void) { struct kv c = { 0 };
  kv_free(&c); kv_load(&c, conffile); assert(!strcmp(kv_get(&c, "LED_POWER"), "33") && !strcmp(kv_get(&c, "LED_LAN"), ""));
  puts("LAN address: all tests passed"); return 0; }
 '''
+# the address of the LAN must not go away with the last cable: the Wi-Fi uses it
+E = open(sys.argv[1] + "/sys/arch/evbmips/bcm63381/bcmeth.c").read()
+i = E.index("if_link_state_change(IFP(sc, i)")
+assert re.search(r"if \(i == IF_LAN\)\s+up = true;", E[i - 900:i])
 # sysctl setup functions run before callout_startup(): #128 did not start
 K = sys.argv[1] + "/sys/arch/evbmips/bcm63381/"
 for n in ("bcmled.c", "ifgw.c", "machdep.c"):
