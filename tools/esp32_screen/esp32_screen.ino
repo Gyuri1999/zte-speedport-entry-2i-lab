@@ -119,6 +119,46 @@ static volatile uint32_t edges[2];
 static void IRAM_ATTR edge0() { edges[0]++; }
 static void IRAM_ATTR edge1() { edges[1]++; }
 
+/*
+ * tools/esp32_wifi.py: Ctrl-A "wifi" Ctrl-A name Ctrl-A passphrase Ctrl-D
+ * from the computer.  It is kept here and never goes on to the router.
+ */
+static bool command(char c) {
+  static char l[120];
+  static int n = -1;
+
+  if (n < 0) {
+    if (c != 1) return false;
+    n = 0;
+    return true;
+  }
+  if (c != 4) {
+    if (n < (int)sizeof(l) - 1) l[n++] = c;
+    return true;
+  }
+  l[n] = '\0';
+  n = -1;
+  char *name = strchr(l, 1), *pass = name ? strchr(name + 1, 1) : nullptr;
+  bool ok = false;
+  if (pass != nullptr) {
+    *name++ = '\0';
+    *pass++ = '\0';
+    size_t a = strlen(name), b = strlen(pass);
+    ok = strcmp(l, "wifi") == 0 && a >= 1 && a <= 32 && b >= 8 && b <= 63;
+  }
+  if (ok) {
+    Preferences w;
+    w.begin("screen", false);
+    w.putString("ssid", name);
+    w.putString("pass", pass);
+    w.end();
+  }
+  memset(l, 0, sizeof(l));
+  Serial.printf("\r\n[screen] Wi-Fi %s\r\n", ok ? "saved" : "not understood");
+  if (ok) { delay(500); ESP.restart(); }
+  return true;
+}
+
 /* a task of its own: the requests of the display may take seconds */
 static void bridge(void *) {
   uint8_t b[256];
@@ -137,7 +177,7 @@ static void bridge(void *) {
   while (r < 0) {
     uint32_t p = edges[0], q = edges[1];
     r = p >= 12 && p > 4 * q ? 0 : q >= 12 && q > 4 * p ? 1 : -1;
-    while (Serial.available()) Serial.read();
+    while (Serial.available()) command((char)Serial.read());
     delay(2);
   }
   detachInterrupt(LINE[0]);
@@ -159,7 +199,11 @@ static void bridge(void *) {
         }
       any = true;
     }
-    while (Serial.available() && Serial1.availableForWrite()) { Serial1.write(Serial.read()); any = true; }
+    while (Serial.available() && Serial1.availableForWrite()) {
+      char c = Serial.read();
+      if (!command(c)) Serial1.write(c);
+      any = true;
+    }
     if (!any) delay(1); else taskYIELD();
   }
 }
