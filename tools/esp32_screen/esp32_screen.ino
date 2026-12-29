@@ -10,6 +10,12 @@
  *
  * BOOT, short: next page.
  *
+ * Day and night it also tests the connection, over the Wi-Fi of the router:
+ * an echo request a second to the router and to 1.1.1.1, a name at the
+ * router's DNS every 10 s, a small page every minute.  Outages, a line every
+ * 5 minutes, restarts of the router and, with the console connected, its
+ * faults go into the flash of the ESP32: http://<address on the display>/
+ *
  * Needs the library U8g2 and one of these boards:
  *   arduino-cli compile --fqbn esp32:esp32:esp32 tools/esp32_screen
  *   esp32:esp32:esp32s3:CDCOnBoot=cdc   esp32:esp32:esp32c3:CDCOnBoot=cdc
@@ -30,7 +36,12 @@
 #include <HTTPClient.h>
 #include <Wire.h>
 #include <U8g2lib.h>
+#include <LittleFS.h>
+#include <WiFiUdp.h>
+#include <ping/ping_sock.h>
+#include <time.h>
 #include "screen.h"
+#include "night.h"
 
 #if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3
 #define BUTTON 0
@@ -71,6 +82,35 @@ static uint64_t lastRx, lastTx;
 static int fails;
 static bool have;
 
+/* ---- the log ---- */
+
+#define LOGMAX 300000           /* bytes; then /log.txt becomes /old.txt */
+static SemaphoreHandle_t loglock;
+static bool logok;
+static Probe pGw = { "router" }, pNet = { "internet" }, pDns = { "DNS" }, pWeb = { "σελίδα" };
+static uint32_t started5, restarts, drops, lines, linesAt;
+static long lastUptime;
+
+static void note(const char *what) {
+  char t[24];
+  time_t now = time(nullptr);
+  if (!logok) return;
+  xSemaphoreTake(loglock, portMAX_DELAY);
+  if (millis() - linesAt > 60000) { linesAt = millis(); lines = 0; }
+  if (lines++ < 40) {                           /* a storm must not wear the flash */
+    if (now > 1700000000) { struct tm tm; localtime_r(&now, &tm); strftime(t, sizeof(t), "%d/%m %H:%M:%S", &tm); }
+    else snprintf(t, sizeof(t), "+%lu s", (unsigned long)(millis() / 1000));
+    File f = LittleFS.open("/log.txt", "a");
+    if (f) {
+      f.printf("%s  %s\n", t, what);
+      size_t size = f.size();
+      f.close();
+      if (size > LOGMAX) { LittleFS.remove("/old.txt"); LittleFS.rename("/log.txt", "/old.txt"); }
+    }
+  }
+  xSemaphoreGive(loglock);
+}
+
 #ifdef BRIDGE
 /* ---- the console of the router ---- */
 
@@ -82,6 +122,8 @@ static void IRAM_ATTR edge1() { edges[1]++; }
 /* a task of its own: the requests of the display may take seconds */
 static void bridge(void *) {
   uint8_t b[256];
+  static char line[160];
+  size_t len = 0;
   Preferences mine;
   mine.begin("bridge", false);
   int n, saved = mine.getInt("rx", -1), r = saved;     /* as last time */
@@ -109,6 +151,12 @@ static void bridge(void *) {
     while ((n = Serial1.available()) > 0) {
       n = Serial1.read(b, min(n, (int)sizeof(b)));
       Serial.write(b, n);
+      for (int i = 0; i < n; i++)
+        if (console_char((char)b[i], line, sizeof(line), &len)) {
+          char s[180];
+          snprintf(s, sizeof(s), "κονσόλα: %s", line);
+          note(s);
+        }
       any = true;
     }
     while (Serial.available() && Serial1.availableForWrite()) { Serial1.write(Serial.read()); any = true; }
@@ -251,6 +299,138 @@ static void setupStart() {
   if (oled == nullptr) Serial.printf("κωδικός %s\n", m.pass);
 }
 
+/* ---- tests of the connection ---- */
+
+static void tell(Probe &p, bool ok, uint32_t ms) {
+  char b[100];
+  if (probe_add(&p, ok, ms, millis(), b, sizeof(b))) note(b);
+}
+
+static void echoOk(esp_ping_handle_t h, void *arg) {
+  uint32_t ms = 0;
+  esp_ping_get_profile(h, ESP_PING_PROF_TIMEGAP, &ms, sizeof(ms));
+  tell(*(Probe *)arg, true, ms);
+}
+static void echoLost(esp_ping_handle_t, void *arg) { tell(*(Probe *)arg, false, 0); }
+
+static esp_ping_handle_t echo(IPAddress to, Probe *p) {
+  esp_ping_config_t c = ESP_PING_DEFAULT_CONFIG();
+  esp_ping_callbacks_t cb = { p, echoOk, echoLost, nullptr };
+  esp_ping_handle_t h = nullptr;
+  ip_addr_t a = {};
+  IP_ADDR4(&a, to[0], to[1], to[2], to[3]);
+  c.target_addr = a;
+  c.count = ESP_PING_COUNT_INFINITE;
+  c.timeout_ms = 1000;
+  c.task_stack_size = 6144;                     /* the callbacks write the log */
+  if (esp_ping_new_session(&c, &cb, &h) != ESP_OK) return nullptr;
+  esp_ping_start(h);
+  return h;
+}
+
+/* a name at the router itself: one question, one second */
+static bool askDns(IPAddress server, uint32_t *ms) {
+  static const uint8_t q[] = { 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1 };
+  uint8_t b[sizeof(q)], a[64];
+  uint16_t id = esp_random();
+  WiFiUDP u;
+  memcpy(b, q, sizeof(q));
+  b[0] = id >> 8; b[1] = id;
+  if (!u.begin(20000 + id % 20000)) return false;
+  uint32_t t = millis();
+  u.beginPacket(server, 53); u.write(b, sizeof(b)); u.endPacket();
+  bool ok = false;
+  while (!ok && millis() - t < 2000) {
+    if (u.parsePacket() >= 12 && u.read(a, sizeof(a)) >= 12) ok = a[0] == b[0] && a[1] == b[1] && (a[3] & 15) == 0;
+    else vTaskDelay(pdMS_TO_TICKS(3));
+  }
+  u.stop();
+  *ms = millis() - t;
+  return ok;
+}
+
+static void night(void *) {
+  esp_ping_handle_t g = nullptr, n = nullptr;
+  uint32_t dnsAt = 0, webAt = 0;
+  bool was = false;
+  char a[60], b[60], c[60], d[60], l[320];
+
+  for (;;) {
+    bool on = WiFi.status() == WL_CONNECTED;
+    if (on && !was) {
+      snprintf(l, sizeof(l), "Wi-Fi: συνδέθηκε, σήμα %d dBm", WiFi.RSSI());
+      note(l);
+      g = echo(WiFi.gatewayIP(), &pGw);
+      n = echo(IPAddress(1, 1, 1, 1), &pNet);
+      started5 = millis();
+    } else if (!on && was) {
+      if (g) { esp_ping_stop(g); esp_ping_delete_session(g); g = nullptr; }
+      if (n) { esp_ping_stop(n); esp_ping_delete_session(n); n = nullptr; }
+      drops++;
+      note("Wi-Fi: ΧΑΘΗΚΕ η σύνδεση με το router");
+    }
+    was = on;
+    uint32_t now = millis(), ms = 0;
+    if (on && now - dnsAt >= 10000) { dnsAt = now; bool ok = askDns(WiFi.gatewayIP(), &ms); tell(pDns, ok, ms); }
+    if (on && now - webAt >= 60000) {
+      webAt = now;
+      HTTPClient h;
+      h.setConnectTimeout(4000); h.setTimeout(4000);
+      h.begin("http://connectivitycheck.gstatic.com/generate_204");
+      uint32_t t = millis();
+      int code = h.GET();
+      h.end();
+      tell(pWeb, code == 204, millis() - t);
+    }
+    if (on && now - started5 >= 300000) {
+      started5 = now;
+      probe_line(&pGw, a, sizeof(a)); probe_line(&pNet, b, sizeof(b));
+      probe_line(&pDns, c, sizeof(c)); probe_line(&pWeb, d, sizeof(d));
+      snprintf(l, sizeof(l), "5 λεπτά: %s, %s, %s, %s, σήμα %d dBm", a, b, c, d, WiFi.RSSI());
+      note(l);
+    }
+    vTaskDelay(pdMS_TO_TICKS(200));
+  }
+}
+
+static void nightRow(String &h, const Probe &p) {
+  char b[200];
+  snprintf(b, sizeof(b), "<tr><td>%s<td>%lu<td>%lu (%.2f%%)<td>%lu<td>%lu s</tr>", p.name, (unsigned long)p.all,
+    (unsigned long)p.alllost, p.all ? 100.0 * p.alllost / p.all : 0.0, (unsigned long)p.outages, (unsigned long)(p.outms / 1000));
+  h += b;
+}
+
+static void nightPage() {
+  char b[200];
+  String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Speedport</title>"
+    "<style>body{font:16px system-ui;margin:0 auto;max-width:50em;padding:1em;background:#1b1512;color:#f3e9df}"
+    "td,th{padding:.4em .8em .4em 0;text-align:left}a{color:#ef9455}</style><h2>Δοκιμή σύνδεσης</h2><table>"
+    "<tr><th>τι<th>δοκιμές<th>χάθηκαν<th>διακοπές<th>σύνολο</tr>";
+  nightRow(h, pGw); nightRow(h, pNet); nightRow(h, pDns); nightRow(h, pWeb);
+  snprintf(b, sizeof(b), "</table><p>Τρέχει %lu λεπτά. Επανεκκινήσεις του router: %lu. Το Wi-Fi χάθηκε %lu φορές.</p>",
+    (unsigned long)(millis() / 60000), (unsigned long)restarts, (unsigned long)drops);
+  h += b;
+  h += "<p><a href=/log>Καταγραφή</a> · <a href=/old>παλιότερη</a></p>";
+  web.send(200, "text/html; charset=utf-8", h);
+}
+
+static void sendLog(const char *path) {
+  xSemaphoreTake(loglock, portMAX_DELAY);
+  File f = LittleFS.open(path, "r");
+  if (f) { web.streamFile(f, "text/plain; charset=utf-8"); f.close(); }
+  else web.send(404, "text/plain; charset=utf-8", "Δεν υπάρχει ακόμη.");
+  xSemaphoreGive(loglock);
+}
+
+static void nightStart() {
+  configTzTime("EET-2EEST,M3.5.0/3,M10.5.0/4", "pool.ntp.org", "time.cloudflare.com");
+  web.on("/", nightPage);
+  web.on("/log", [] { sendLog("/log.txt"); });
+  web.on("/old", [] { sendLog("/old.txt"); });
+  web.begin();
+  xTaskCreate(night, "night", 8192, nullptr, 1, nullptr);
+}
+
 /* ---- the router ---- */
 
 /* the number after "name": in the answer */
@@ -298,7 +478,12 @@ static void poll() {
   if (num(s, "mem", &v)) m.mem = (int)v;
   if (num(s, "ver", &v)) m.ver = (int)v;
   if (num(s, "upd", &v)) m.upd = v < 100 ? (int)v : -1;
-  if (num(s, "uptime", &v)) m.uptime = (long)v;
+  if (num(s, "uptime", &v)) {
+    /* the clock of the router is set by NTP after a start: allow for that */
+    if (lastUptime > 0 && v + 30 < lastUptime) { restarts++; note("το router ΞΕΚΙΝΗΣΕ ΑΠΟ ΤΗΝ ΑΡΧΗ"); }
+    lastUptime = (long)v;
+    m.uptime = (long)v;
+  }
   uint32_t now = millis(), dt = now - lastAt;
   if (have && dt > 0 && dt < 30000 && (uint64_t)rx >= lastRx && (uint64_t)tx >= lastTx) {
     m.down = (rx - lastRx) * 8.0f / dt;         /* bytes, ms: kbit/s */
@@ -340,6 +525,8 @@ static void console() {
 }
 
 void setup() {
+  loglock = xSemaphoreCreateMutex();
+  logok = LittleFS.begin(true);
 #ifdef BRIDGE
   Serial.setRxBufferSize(1024);
   Serial.setTxBufferSize(8192);
@@ -361,6 +548,10 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.begin(prefs.getString("ssid").c_str(), prefs.getString("pass", "").c_str());
   wifiAt = millis();
+  char b[60];
+  snprintf(b, sizeof(b), "το ESP32 ξεκίνησε (αιτία %d)", (int)esp_reset_reason());
+  note(b);
+  nightStart();
 }
 
 void loop() {
@@ -368,7 +559,18 @@ void loop() {
   button();
   console();
   if (m.net == NET_SETUP) { dns.processNextRequest(); web.handleClient(); }
-  else if ((int32_t)(now - nextPoll) >= 0) { poll(); nextPoll = millis() + POLL; }
+  else {
+    web.handleClient();
+    if ((int32_t)(now - nextPoll) >= 0) {
+      poll();
+      nextPoll = millis() + POLL;
+      IPAddress me = WiFi.localIP();
+      snprintf(m.me, sizeof(m.me), "%u.%u", me[2], me[3]);
+      snprintf(m.me0, sizeof(m.me0), "%u.%u.", me[0], me[1]);
+      m.lost = pNet.all ? 100.0f * pNet.alllost / pNet.all : 0;
+      m.outages = pNet.outages;
+    }
+  }
   m.since = (millis() - stateAt) / 1000;
   if ((int32_t)(now - turned) > TURN) { m.page = (m.page + 1) % PAGES; turned = now; }
   if ((int32_t)(now - nextDraw) >= 0) { draw(); nextDraw = now + 250; }

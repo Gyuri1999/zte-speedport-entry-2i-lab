@@ -309,5 +309,25 @@ screen_draw(u8g2_t *u, const Model *m)
 			center(u, 0, w, h / 2 + 12, a);
 		}
 		break;
+	case 3:
+		/* http://<this> has the log of the tests */
+		u8g2_SetFont(u, SMALL);
+		snprintf(a, sizeof(a), "lost %.1f%%", m->lost);
+		if (h >= 64) {
+			snprintf(b, sizeof(b), "%s%s", m->me0, m->me);
+			center(u, 0, w, 12, b);
+			center(u, 0, w, 34, a);
+			snprintf(b, sizeof(b), "outages %d", m->outages);
+			center(u, 0, w, 52, b);
+		} else if (w >= 128) {
+			snprintf(b, sizeof(b), "%s%s", m->me0, m->me);
+			center(u, 0, w, 12, b);
+			center(u, 0, w, 28, a);
+		} else {
+			center(u, 0, w, 11, m->me0);
+			center(u, 0, w, 23, m->me);
+			center(u, 0, w, 38, a);
+		}
+		break;
 	}
 }

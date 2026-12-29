@@ -17,9 +17,10 @@ Python 3; the serial tools need `pyserial`.
 | `dashboard_mock.py` | the web interface with sample data, without a router |
 | `wifispeed.py` | speed test served from the PC, for the Wi-Fi |
 | `usage_sim.py` | uses the router like a computer at home for minutes or hours and logs what fails; with `-c` compares with a connection past the router |
-| `esp32_screen/` | the state of the router on an ESP32 with a small OLED; `preview.py` draws its pages on the PC |
+| `esp32_screen/` | the state of the router on an ESP32 with a small OLED, and a test of the connection day and night with a log in its flash; `preview.py` draws its pages on the PC |
 | `esp32c3_bridge/` | an ESP32-C3 as the serial adapter |
 | `mkbroken.py` | a kernel that hangs, to try the return to the previous system |
+| `test_night.py` | the counting of that log |
 | `test_twoslots.py` | two systems in slot 1: `spupdate` and the first stage on a file as the flash, and in qemu |
 | `test_leds.py`, `test_fallback.py`, `test_lanroute.py` | LED states and LAN address, access point without an uplink, routes of the LAN |
 | `dhcp_probe.py` | asks for a DHCP lease and shows the answer |

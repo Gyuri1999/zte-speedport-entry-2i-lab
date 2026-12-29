@@ -19,11 +19,14 @@ typedef struct {
 	float down, up;		/* kbit/s */
 	float hist[HIST];	/* newest last */
 	char ap[24], pass[12];	/* NET_SETUP: our own network */
-	int page;		/* 0 state, 1 graph, 2 router */
+	char me0[10], me[10];	/* our address, "192.168." and "1.101" */
+	float lost;		/* % of the echo requests since the start */
+	int outages;
+	int page;		/* 0 state, 1 graph, 2 router, 3 the tests */
 	unsigned tick;		/* counts up, for things that move */
 } Model;
 
-#define PAGES 3
+#define PAGES 4
 void screen_draw(u8g2_t *u, const Model *m);
 
 #ifdef __cplusplus
