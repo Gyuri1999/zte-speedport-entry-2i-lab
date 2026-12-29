@@ -173,8 +173,8 @@ In this order (decided 24 December 2026).
   which takes a lock that `callout_startup()` makes only afterwards. Found by reading the code, and seen
   on the console the next day: TLB miss at address 0 right after `cpu_startup()`, then a halt. The check of the router looks at the file, not at whether the kernel runs. Fixed in #129, which runs
   from RAM since 28 December; `tools/test_leds.py` looks for such calls now. A way back without the console is in
-  #132, in flash since 29 December; it protects from the update after it on, and the return itself has not been
-  tried on the router: see [recovery.md](recovery.md).
+  #132, in flash since 29 December; it protects from the update after it on. The
+  return works on the router: a system that hangs was given up after three tries and #132 came back by itself: see [recovery.md](recovery.md).
 - New in #128: LEDs and buttons (`hw.led`, seven LEDs on
   GPIO 31 to 35, 39 and 42, active low, buttons on 37, 38 and 40, from a table in the stock kernel; which LED is
   which is found out with the buttons of the page), the LAN address can be changed in the page, `spwatch -l` shows
