@@ -189,7 +189,8 @@ In this order (decided 24 December 2026).
   ARP, ping, DNS or the page on the Wi-Fi, while forwarding went on. LAN cable out 23:27:09, router silent from 23:27:15,
   Internet through it still fine; back in the same second as the next LAN link. Not the change of mode, not the
   receiver or transmitter sets, not the station: all that was tested with a cable plugged in. #133 (in
-  flash) keeps the link of `bcmeth0` up; to be seen with the cable really out.
+  flash) keeps the link of `bcmeth0` up; with the cable out the display of the
+  ESP32 went on showing the speeds it reads from the router (seen by eye, 29 December 23:50; its log is still to be read).
 - Port 4 (index 3): plugged in after the start from RAM it had link at 100 Mb/s, sent, and received nothing, not even
   after new autonegotiation; the same cable in port 2 worked at once. With #126 from flash it had worked. Not explained.
 - A pulled WAN cable: dhcpcd on NetBSD takes a lost carrier for roaming and keeps the address (`if_roaming()`),
