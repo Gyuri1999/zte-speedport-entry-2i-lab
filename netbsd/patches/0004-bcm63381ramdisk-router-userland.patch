@@ -455,10 +455,10 @@ index 000000000..d528ad8cc
 +}
 diff --git a/distrib/evbmips/bcm63381ramdisk/rc.router b/distrib/evbmips/bcm63381ramdisk/rc.router
 new file mode 100644
-index 000000000..efb6d0fbb
+index 000000000..04ae4c22f
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/rc.router
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,682 @@
 +#!/bin/sh
 +#	$NetBSD$
 +#
@@ -478,6 +478,10 @@ index 000000000..efb6d0fbb
 +#	rc.router vpn		WireGuard VPN up or down (VPN_ON)
 +#	rc.router limits	speed limits of /etc/limits.conf into the kernel
 +#	rc.router vpnroute	the way to the VPN server again (dhcpcd-hook)
++#	rc.router confirm	this system has come up: see below
++#	rc.router leds		restart spwatch -l (LEDs, link of the WAN port)
++#	rc.router wanlost	no cable in the WAN port, and dhcpcd did not say so
++#	rc.router wanback	it is back
 +#	rc.router apply		all services again (settings were restored)
 +#
 +# Logs go to /tmp/*.log, process ids to /var/run/*.pid.
@@ -595,6 +599,35 @@ index 000000000..efb6d0fbb
 +	echo $! > /var/run/spwatch.pid
 +}
 +
++# A new system is started three times at most, with the watchdog running,
++# until it says here that it has come up; then the one before is started
++# again (spupdate.c).  "Up" means that the dashboard answers.
++confirm() {
++	sleep 20
++	for i in 1 2 3 4 5; do
++		if nc -z -w 2 $LAN_IP 80 >/dev/null 2>&1; then
++			spupdate ok
++			sysctl -w hw.bcm63381.watchdog=0 >/dev/null
++			return 0
++		fi
++		sleep 3
++	done
++	echo "rc.router: the dashboard does not answer, not confirmed"
++}
++
++# The LEDs, once a second; it also watches the link of the WAN port.
++start_leds() {
++	stop spleds
++	set --
++	[ -z "$LED_POWER" ] || set -- "$@" -P $LED_POWER
++	[ -z "$LED_INET" ] || set -- "$@" -I $LED_INET
++	[ -z "$LED_WIFI" ] || set -- "$@" -W $LED_WIFI
++	[ -z "$LED_LAN" ] || set -- "$@" -L $LED_LAN
++	[ -z "$LED_ERR" ] || set -- "$@" -E $LED_ERR
++	spwatch -f -l "$@" >>/tmp/spwatch.log 2>&1 &
++	echo $! > /var/run/spleds.pid
++}
++
 +WIFI_IF=bnw0
 +WIFI_AP2=bnw1	# access point of the repeater
 +VPN_IF=wg0
@@ -638,7 +671,8 @@ index 000000000..efb6d0fbb
 +			    "to ifaddrs(\$wan) port $ext" >> /tmp/npf.pass
 +		done < /etc/fwd.conf
 +	fi
-+	sed -e "s/wan0/$up/g" -e '/@maps@/r /tmp/npf.maps' \
++	sed -e "s/wan0/$up/g" -e "s,192\.168\.1\.0/24,${LAN_IP%.*}.0/24," \
++	    -e '/@maps@/r /tmp/npf.maps' \
 +	    -e '/@pass@/r /tmp/npf.pass' -e '/@isolate@/r /tmp/npf.iso' \
 +	    /etc/npf.conf > /tmp/npf.conf.new
 +	if [ -f /tmp/uplink2 ]; then
@@ -739,6 +773,14 @@ index 000000000..efb6d0fbb
 +		[ -f /var/run/dhcpcd/$i.pid ] && dhcpcd -x $i >/dev/null 2>&1
 +	done
 +	sleep 1
++	# the way to a gateway with an address of the LAN (dhcpcd-hook)
++	gw=`sed -n 's/^router=//p' /tmp/wan.state 2>/dev/null`
++	case "${gw%% *}" in
++	$LAN_IP) ;;
++	${LAN_IP%.*}.*)
++		route delete -host ${gw%% *} >/dev/null 2>&1
++		route delete -host ${gw%% *} >/dev/null 2>&1 ;;
++	esac
 +	echo $1 > /tmp/uplink
 +	lan_routes
 +	echo "state=down" > /tmp/wan.state
@@ -1008,6 +1050,28 @@ index 000000000..efb6d0fbb
 +vpn)	vpn_up; exit 0 ;;
 +limits)	set_limits; exit 0 ;;
 +vpnroute) vpn_route; exit 0 ;;
++leds)	start_leds; exit 0 ;;
++confirm) confirm; exit 0 ;;
++wanlost)
++	printf 'state=down\nreason=NOCARRIER\nsince=%s\n' "$(date +%s)" \
++	    > /tmp/wan.state
++	echo "$(date): NOCARRIER $WAN_IF (rc.router)" >> /tmp/wan.log
++	exit 0 ;;
++wanback)
++	if [ -f /tmp/uplink2 ]; then uplink `cat /tmp/uplink2` second
++	else uplink $WAN_IF; fi
++	exit 0 ;;
++led)	# one LED by its pin, to find out which it is
++	sysctl -w hw.led.gpio$2=$3; sysctl hw.led; exit 0 ;;
++logs)	# what the services said, for the dashboard
++	for f in wan dhcpcd wifiwatch hostapd wpa_supplicant spwatch confirm \
++	    apply; do
++		[ -s /tmp/$f.log ] || continue
++		echo "== $f"
++		tail -n 25 /tmp/$f.log
++	done
++	ps -ax
++	exit 0 ;;
 +name)	hostname $HOSTNAME; start_dns; exit 0 ;;
 +apply)	# after a restore of the settings; the LAN address stays as it is
 +	hostname $HOSTNAME
@@ -1020,6 +1084,7 @@ index 000000000..efb6d0fbb
 +	vpn_up		# with the firewall and the DNS forwarder
 +	set_limits
 +	start_mqtt
++	start_leds
 +	echo "rc.router: settings applied"
 +	exit 0 ;;
 +lan1)	start_lan1
@@ -1070,16 +1135,18 @@ index 000000000..efb6d0fbb
 +set_limits
 +start_mqtt
 +start_watch
++start_leds
++confirm >/tmp/confirm.log 2>&1 &
 +
 +echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
 +echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"
 +echo "rc.router: dashboard http://$LAN_IP/"
 diff --git a/distrib/evbmips/bcm63381ramdisk/router.conf b/distrib/evbmips/bcm63381ramdisk/router.conf
 new file mode 100644
-index 000000000..bb32be65f
+index 000000000..993fcd2e5
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/router.conf
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,71 @@
 +# Router settings, written by spwebd.
 +# Lives in RAM until the image can store it in flash.
 +HOSTNAME=speedport
@@ -1140,6 +1207,17 @@ index 000000000..bb32be65f
 +# Watch the connection (echo requests to the gateway, 1.1.1.1 and 9.9.9.9
 +# every 5 s) and set the clock from pool.ntp.org.
 +WATCH_ON=yes
++# LEDs: GPIO pin (31-35, 39, 42) of the LED for each purpose, chosen in the
++# dashboard; none chosen: the LEDs stay as the boot loader left them.
++LED_POWER=
++LED_INET=
++LED_WIFI=
++LED_LAN=
++LED_ERR=
++# SCREEN_ON=yes: http://address/api/screen tells anybody on the LAN whether
++# the Internet works, the speed and the number of devices, for a small
++# display (tools/esp32_screen in the lab repository).  Nothing else.
++SCREEN_ON=no
 diff --git a/distrib/evbmips/bcm63381ramdisk/spdhcpd/Makefile b/distrib/evbmips/bcm63381ramdisk/spdhcpd/Makefile
 new file mode 100644
 index 000000000..91a5e0c4a
@@ -3127,10 +3205,10 @@ index 000000000..8b02d18c4
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/spupdate/spupdate.c b/distrib/evbmips/bcm63381ramdisk/spupdate/spupdate.c
 new file mode 100644
-index 000000000..f55ac2e61
+index 000000000..52de275f2
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spupdate/spupdate.c
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,942 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -3139,6 +3217,9 @@ index 000000000..f55ac2e61
 + *	spupdate check FILE		print what FILE is, or what is wrong
 + *	spupdate write FILE STATE	install it, progress in STATE
 + *	spupdate next			what the next start will run
++ *	spupdate info			which systems are in slot 1
++ *	spupdate ok			the running one has come up
++ *	spupdate back			start the one before from now on
 + *
 + * The running system lives in RAM, so its place in flash can be written
 + * while it works.  Only slot 1 (blocks 288 to 425) is written; the boot
@@ -3150,6 +3231,18 @@ index 000000000..f55ac2e61
 + * the stock firmware could start, erase the head, write and compare the
 + * kernel, and last write the head.  Whenever the power goes in between,
 + * CFE starts the stock firmware.
++ *
++ * The system that runs during an update is kept: its container goes to
++ * block 352 and the first stage starts it when the new one does not come up
++ * in three tries (loader/stage1/bootlog.h in the lab repository).  What the
++ * first stage has to know is in block 900:
++ *
++ *	page 0	 0 "SPBI", 4 CRC of the container of the new system A, 8 flash
++ *		 address, length and CRC of the kept one B or 0, 60 CRC-32
++ *		 of bytes 0-59; 64 version of A[96], 160 version of B[96],
++ *		 2044 CRC-32 of bytes 0-2043
++ *	page 1..  0 "SPBL", 4 kind (1 try, 2 ok, 3 given up), 8 CRC of A,
++ *		 60 CRC-32 of bytes 0-59
 + *
 + * FILE (tools/mkupdate.py), numbers big-endian, header of 512 bytes:
 + *	  0  "SPFWUPD1"
@@ -3207,6 +3300,14 @@ index 000000000..f55ac2e61
 +#define HEADBLK(slot)	((int)(((slot) + HEADOFF) / BLOCK))
 +#define LOADADDR	0x80010000u
 +#define MAXUNPACK	0x1700000u	/* CFE's limit */
++
++#define LOGBLK		900
++#define BBLK		352		/* the kept system */
++#define BMAX		((uint32_t)(HEADBLK(SLOT1) - BBLK) * BLOCK)
++#define L_TRY		1
++#define L_OK		2
++#define L_FELL		3
++#define VERLEN		96
 +
 +static const uint8_t kmagic[16] = {
 +	0x33, 0x33, 0x33, 0x33, 0xcc, 0xcc, 0xcc, 0xcc,
@@ -3324,7 +3425,8 @@ index 000000000..f55ac2e61
 +static bool
 +may_write(int block)
 +{
-+	return block >= (int)(SLOT1 / BLOCK) && block <= HEADBLK(SLOT1);
++	return block == LOGBLK ||
++	    (block >= (int)(SLOT1 / BLOCK) && block <= HEADBLK(SLOT1));
 +}
 +
 +static bool
@@ -3564,23 +3666,294 @@ index 000000000..f55ac2e61
 +	return 0;
 +}
 +
++/* ---- the two systems in slot 1 ---- */
++
++struct slot1 {
++	uint8_t		*a;		/* container of A, or NULL */
++	uint32_t	alen, acrc;
++	bool		info;		/* page 0 is about this A */
++	uint32_t	baddr, blen, bcrc;
++	char		aver[VERLEN], bver[VERLEN];
++	int		tries, end;	/* end: first free page */
++	bool		ok, fell;
++};
++
++static uint32_t
++crc_of(const uint8_t *p, size_t n)
++{
++	return (uint32_t)crc32(crc32(0, NULL, 0), p, (uInt)n);
++}
++
++/* first line of kern.version */
++static void
++running_version(char *v, size_t size)
++{
++#ifdef SIM
++	const char *s = getenv("SIM_VERSION");
++
++	strlcpy(v, s != NULL ? s : "", size);
++#else
++	size_t len = size;
++
++	if (sysctlbyname("kern.version", v, &len, NULL, 0) != 0)
++		v[0] = '\0';
++	v[size - 1] = '\0';
++#endif
++	v[strcspn(v, "\n")] = '\0';
++}
++
++/*
++ * The version line of the kernel in a container: unpack what CFE unpacks,
++ * then the kernel behind the first stage in it.
++ */
++static bool
++container_version(const uint8_t *c, uint32_t len, char *v, size_t size)
++{
++	static const char tag[] = "NetBSD ";
++	lzma_options_lzma opt;
++	lzma_filter f[2] = { { .id = LZMA_FILTER_LZMA1, .options = &opt },
++	    { .id = LZMA_VLI_UNKNOWN } };
++	uint8_t *img = NULL, *k = NULL, *p, *e;
++	uint32_t raw, klen, clen, off;
++	lzma_stream s = LZMA_STREAM_INIT;
++	size_t n, inpos, outpos;
++	bool found = false;
++	lzma_ret r;
++
++	v[0] = '\0';
++	if (len < 64 || get32(c) != LOADADDR || get32(c + 8) != len - 12)
++		return false;
++	raw = (uint32_t)c[17] | (uint32_t)c[18] << 8 | (uint32_t)c[19] << 16 |
++	    (uint32_t)c[20] << 24;
++	if (raw < 65536 || raw > MAXUNPACK || (img = malloc(raw)) == NULL)
++		return false;
++	if (lzma_alone_decoder(&s, 32 << 20) != LZMA_OK)
++		goto out;
++	s.next_in = c + 12;
++	s.avail_in = len - 12;
++	s.next_out = img;
++	s.avail_out = raw;
++	r = lzma_code(&s, LZMA_FINISH);
++	n = raw - s.avail_out;
++	lzma_end(&s);
++	if ((r != LZMA_STREAM_END && r != LZMA_OK) || n != raw)
++		goto out;
++
++	/* "SPBP", load, entry, size, CRC, packed size, CRC, properties */
++	for (off = 16; off + 32 < raw && off < 0x20000; off += 16)
++		if (get32(img + off) == 0x53504250)
++			break;
++	if (off + 32 >= raw || off >= 0x20000)
++		goto out;
++	klen = get32(img + off + 12);
++	clen = get32(img + off + 20);
++	if (klen > 0x1000000 || clen > raw - off - 32 ||
++	    lzma_lzma_preset(&opt, 9) ||
++	    (k = malloc(klen)) == NULL)
++		goto out;
++	n = get32(img + off + 28);
++	opt.lc = (uint32_t)n % 9;
++	opt.lp = (uint32_t)n / 9 % 5;
++	opt.pb = (uint32_t)n / 45;
++	opt.dict_size = 1 << 24;
++	inpos = outpos = 0;
++	r = lzma_raw_buffer_decode(f, NULL, img + off + 32, &inpos, clen, k,
++	    &outpos, klen);
++	if (outpos != klen || crc_of(k, klen) != get32(img + off + 16))
++		goto out;
++	for (p = k, e = k + klen - VERLEN; p < e; p++) {
++		if ((p = memchr(p, tag[0], (size_t)(e - p))) == NULL)
++			break;
++		if (memcmp(p, tag, sizeof(tag) - 1) != 0 ||
++		    p[7] < '0' || p[7] > '9')
++			continue;
++		for (n = 0; n + 1 < size && p[n] >= ' ' && p[n] < 0x7f; n++)
++			v[n] = (char)p[n];
++		v[n] = '\0';
++		/* "NetBSD 11.1_STABLE (BCM63381_MD) #129: Sun Dec ..." */
++		if (strstr(v, ") #") != NULL && strstr(v, ": ") != NULL) {
++			found = true;
++			break;
++		}
++	}
++	if (!found)
++		v[0] = '\0';
++out:
++	free(img);
++	free(k);
++	return found;
++}
++
++static uint8_t *
++flash_get(uint32_t addr, uint32_t len)
++{
++	const uint32_t blocks = howmany(len, BLOCK);
++	uint8_t *p = malloc((size_t)blocks * BLOCK);
++
++	for (uint32_t i = 0; p != NULL && i < blocks; i++)
++		if (!flash_read(p + (size_t)i * BLOCK,
++		    (int)(addr / BLOCK + i))) {
++			free(p);
++			return NULL;
++		}
++	return p;
++}
++
++static bool
++rec_ok(const uint8_t *p, const char *magic)
++{
++	return memcmp(p, magic, 4) == 0 && crc_of(p, 60) == get32(p + 60);
++}
++
++static void
++slot1_look(struct slot1 *s, bool contents)
++{
++	static uint8_t h[BLOCK], l[BLOCK];
++	const uint8_t *p;
++	uint8_t *q;
++	uint32_t len;
++
++	memset(s, 0, sizeof(*s));
++	if (!flash_read(h, HEADBLK(SLOT1)) || !flash_read(l, LOGBLK) ||
++	    !head_ok(h, SLOT1))
++		return;
++	s->acrc = get32(h + 0x3c);
++	s->alen = len = get32(h + 0x34);
++	if (contents && get32(h + 0x38) == KOFF && len > 1024 &&
++	    len <= MAXFILE &&
++	    (q = flash_get(SLOT1, KOFF + len)) != NULL) {
++		if (crc_of(q + KOFF, len) == s->acrc)
++			s->a = q + KOFF;	/* never freed */
++		else
++			free(q);
++	}
++	if (rec_ok(l, "SPBI") && get32(l + 4) == s->acrc &&
++	    crc_of(l, 2044) == get32(l + 2044)) {
++		s->info = true;
++		if (get32(l + 8) == (uint32_t)BBLK * BLOCK &&
++		    get32(l + 12) <= BMAX) {
++			s->baddr = get32(l + 8);
++			s->blen = get32(l + 12);
++			s->bcrc = get32(l + 16);
++		}
++		memcpy(s->aver, l + 64, VERLEN - 1);
++		memcpy(s->bver, l + 64 + VERLEN, VERLEN - 1);
++	}
++	for (int i = 1; i < BLOCK / PAGE; i++) {
++		size_t k;
++
++		p = l + i * PAGE;
++		for (k = 0; k < 64 && p[k] == 0xff; k++)
++			continue;
++		if (k == 64) {
++			s->end = i;
++			break;
++		}
++		if (!rec_ok(p, "SPBL") || get32(p + 8) != s->acrc)
++			continue;
++		switch (get32(p + 4)) {
++		case L_TRY:	s->tries++; break;
++		case L_OK:	s->ok = true; break;
++		case L_FELL:	s->fell = true; break;
++		}
++	}
++}
++
++/* one more record */
++static bool
++log_add(const struct slot1 *s, uint32_t kind)
++{
++	uint8_t p[PAGE], back[PAGE];
++	const off_t at = (off_t)LOGBLK * BLOCK + (off_t)s->end * PAGE;
++
++	if (s->end == 0)
++		return false;
++	memset(p, 0xff, sizeof(p));
++	memset(p, 0, 64);
++	memcpy(p, "SPBL", 4);
++	put32(p + 4, kind);
++	put32(p + 8, s->acrc);
++	put32(p + 60, crc_of(p, 60));
++	return pwrite(flash, p, PAGE, at) == PAGE &&
++	    pread(flash, back, PAGE, at) == PAGE &&
++	    memcmp(p, back, PAGE) == 0;
++}
++
++static int
++cmd_info(void)
++{
++	struct slot1 s;
++	char run[256];
++
++	if ((flash = open(FLASH_DEV, O_RDONLY)) < 0)
++		return 1;
++	slot1_look(&s, false);
++	running_version(run, sizeof(run));
++	printf("info=%s\ntries=%d\nok=%s\nfell=%s\nnew=%s\nprev=%s\n"
++	    "running=%s\n", s.info ? "yes" : "no", s.tries,
++	    s.ok ? "yes" : "no", s.fell ? "yes" : "no", s.aver,
++	    s.blen != 0 ? s.bver : "",
++	    !s.info ? "unknown" : strncmp(run, s.aver, VERLEN - 1) == 0 ?
++	    "new" : s.blen != 0 && strncmp(run, s.bver, VERLEN - 1) == 0 ?
++	    "prev" : "other");
++	return 0;
++}
++
++/* the running system has come up: no more tries */
++static int
++cmd_ok(void)
++{
++	struct slot1 s;
++	char run[256];
++
++	if ((flash = open(FLASH_DEV, O_RDWR)) < 0)
++		return 1;
++	slot1_look(&s, false);
++	running_version(run, sizeof(run));
++	if (!s.info || s.ok || s.fell ||
++	    strncmp(run, s.aver, VERLEN - 1) != 0)
++		return 0;
++	return log_add(&s, L_OK) ? 0 : 1;
++}
++
++/* from the next start on the one before, until the next update */
++static int
++cmd_back(void)
++{
++	struct slot1 s;
++
++	if ((flash = open(FLASH_DEV, O_RDWR)) < 0)
++		return 1;
++	slot1_look(&s, false);
++	if (!s.info || s.blen == 0 || s.fell)
++		return 1;
++	return log_add(&s, L_FELL) ? 0 : 1;
++}
++
 +/* ---- write ---- */
 +
 +static int
 +cmd_write(const char *path)
 +{
 +	static uint8_t head[BLOCK], buf[BLOCK];
++	static uint8_t info[BLOCK];
 +	uint32_t klen, crc, fscrc, off, n;
 +	const char *bad;
-+	int blocks, first = SLOT1 / BLOCK, i;
++	int blocks, first = SLOT1 / BLOCK, i, kblocks = 0;
++	struct slot1 s;
++	char run[256], ver[VERLEN];
++	const uint8_t *keep = NULL;	/* to be written as B */
++	uint32_t blen = 0, bcrc = 0;
 +
 +	state("check", 0, NULL);
 +	if ((bad = file_load(path)) != NULL)
 +		fail(bad);
 +	klen = KOFF + paylen;
 +	blocks = (int)howmany(klen, BLOCK);
-+	if (first + blocks > HEADBLK(SLOT1))
++	if (first + blocks > BBLK)
 +		fail("size");
++	if (!container_version(file + HDRSIZE, paylen, ver, sizeof(ver)))
++		ver[0] = '\0';
 +	if ((flash = open(FLASH_DEV, O_RDWR)) < 0)
 +		fail("device");
 +
@@ -3605,6 +3978,41 @@ index 000000000..f55ac2e61
 +	if (block_bad(HEADBLK(SLOT1)))
 +		fail("badblock");
 +
++	/*
++	 * Keep the system that runs now, since it does: it is A, or B when
++	 * A was given up.  Without one (started from RAM) the update goes
++	 * on, and only the stock firmware is behind it.
++	 */
++	state("keep", 39, NULL);
++	slot1_look(&s, true);
++	running_version(run, sizeof(run));
++	if (run[0] != '\0' && s.a != NULL && s.aver[0] == '\0')
++		(void)container_version(s.a, s.alen, s.aver, sizeof(s.aver));
++	if (s.a != NULL && s.aver[0] != '\0' &&
++	    strncmp(run, s.aver, VERLEN - 1) == 0) {
++		keep = s.a;
++		blen = s.alen;
++		bcrc = s.acrc;
++		memcpy(s.bver, s.aver, VERLEN);
++		kblocks = (int)howmany(blen, BLOCK);
++		for (i = 0; i < kblocks; i++)
++			if (block_bad(BBLK + i)) {
++				blen = 0;
++				break;
++			}
++	} else if (s.blen != 0 && s.bver[0] != '\0' &&
++	    strncmp(run, s.bver, VERLEN - 1) == 0) {
++		uint8_t *q = flash_get(s.baddr, s.blen);
++
++		if (q != NULL && crc_of(q, s.blen) == s.bcrc) {
++			blen = s.blen;		/* stays where it is */
++			bcrc = s.bcrc;
++		}
++		free(q);
++	}
++	if (block_bad(LOGBLK) || ver[0] == '\0')
++		blen = 0;
++
 +	/* 3. slot 1 stops being a choice for CFE */
 +	slot1_writable(1);
 +	state("write", 40, NULL);
@@ -3626,7 +4034,15 @@ index 000000000..f55ac2e61
 +		}
 +		if (!flash_write(first + i, buf))
 +			fail("write");
-+		state("write", 40 + 22 * (i + 1) / blocks, NULL);
++		state("write", 40 + 12 * (i + 1) / blocks, NULL);
++	}
++	for (i = 0, off = 0; blen != 0 && keep != NULL && i < kblocks;
++	    i++, off += BLOCK) {
++		memset(buf, 0xff, BLOCK);
++		memcpy(buf, keep + off, MIN(blen - off, BLOCK));
++		if (!flash_write(BBLK + i, buf))
++			blen = 0;	/* go on without */
++		state("write", 52 + 10 * (i + 1) / kblocks, NULL);
 +	}
 +
 +	/*
@@ -3659,6 +4075,31 @@ index 000000000..f55ac2e61
 +	put32(head + 0x1fc, (uint32_t)crc32(crc32(0, NULL, 0), head, 0x1fc));
 +	if (!head_ok(head, SLOT1))
 +		fail("head");
++
++	/*
++	 * 7. what the first stage has to know; an empty log.  When this
++	 * does not work, the new system is started as if it had proved
++	 * itself: page 0 does not fit it then.
++	 */
++	memset(info, 0xff, sizeof(info));
++	memset(info, 0, PAGE);
++	memcpy(info, "SPBI", 4);
++	put32(info + 4, crc);
++	if (blen != 0) {
++		put32(info + 8, (uint32_t)BBLK * BLOCK);
++		put32(info + 12, blen);
++		put32(info + 16, bcrc);
++		memcpy(info + 64 + VERLEN, s.bver, VERLEN - 1);
++	}
++	put32(info + 60, crc_of(info, 60));
++	memcpy(info + 64, ver, strlen(ver));
++	put32(info + 2044, crc_of(info, 2044));
++	if (!flash_erase(LOGBLK) && !flash_erase(LOGBLK))
++		warnx("log not erased");
++	else if (ver[0] != '\0' && pwrite(flash, info, PAGE,
++	    (off_t)LOGBLK * BLOCK) != PAGE)
++		warnx("log not written");
++
 +	state("head", 98, NULL);
 +	if (!flash_write(HEADBLK(SLOT1), head))
 +		fail("write");
@@ -3700,8 +4141,14 @@ index 000000000..f55ac2e61
 +	}
 +	if (argc == 2 && strcmp(argv[1], "next") == 0)
 +		return cmd_next();
++	if (argc == 2 && strcmp(argv[1], "info") == 0)
++		return cmd_info();
++	if (argc == 2 && strcmp(argv[1], "ok") == 0)
++		return cmd_ok();
++	if (argc == 2 && strcmp(argv[1], "back") == 0)
++		return cmd_back();
 +	fprintf(stderr, "usage: spupdate check file | write file state | "
-+	    "next\n");
++	    "next | info | ok | back\n");
 +	return 2;
 +}
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwatch/Makefile b/distrib/evbmips/bcm63381ramdisk/spwatch/Makefile
@@ -3720,10 +4167,10 @@ index 000000000..47f3b8f63
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwatch/spwatch.c b/distrib/evbmips/bcm63381ramdisk/spwatch/spwatch.c
 new file mode 100644
-index 000000000..a37c04c8a
+index 000000000..29587d625
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwatch/spwatch.c
-@@ -0,0 +1,508 @@
+@@ -0,0 +1,707 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -3733,6 +4180,11 @@ index 000000000..a37c04c8a
 + * the clock by SNTP, since the router has no battery for it.
 + *
 + *	spwatch [-f] [-n ntp-server]
++ *	spwatch -l [-f] [-P pin] [-I pin] [-W pin] [-L pin] [-E pin]
++ *
++ * The second form shows the state on the LEDs (power, Internet, Wi-Fi, LAN,
++ * fault; see leds() below) and tells rc.router when the cable of the WAN
++ * port goes and comes.
 + *
 + * Everything is written to /tmp/watch.json for the dashboard and is lost at
 + * a restart: the flash is not worn out for it.  Times are kept by the
@@ -3742,6 +4194,11 @@ index 000000000..a37c04c8a
 +#include <sys/param.h>
 +#include <sys/socket.h>
 +#include <sys/time.h>
++#ifdef __NetBSD__
++#include <sys/sysctl.h>
++#include <net/if.h>
++#include <ifaddrs.h>
++#endif
 +
 +#include <netinet/in.h>
 +#include <arpa/inet.h>
@@ -4182,6 +4639,181 @@ index 000000000..a37c04c8a
 +	return true;
 +}
 +
++/* ---- LEDs ---- */
++
++enum { L_POWER, L_INET, L_WIFI, L_LAN, L_ERR, NLED };
++enum { OFF, ON, SLOW, FAST };
++
++struct state {
++	bool	updating;	/* the flash is written */
++	bool	uplink;		/* cable or Wi-Fi of the uplink is there */
++	bool	up;		/* it has an address */
++	bool	down;		/* spwatch: no answer from the Internet */
++	bool	ap, client;	/* own access point; station of another one */
++	bool	joined;		/* that station has its network */
++	bool	fallback;	/* access point because it was not found */
++	bool	lan, traffic;
++};
++
++/*
++ *		on			slow		fast
++ * power	running					update: keep the power
++ * Internet	works			link only
++ * Wi-Fi	on the air, joined	searching, own access point meanwhile
++ * LAN		a cable					traffic
++ * fault	no Internet
++ */
++static void
++led_modes(const struct state *s, int *m)
++{
++	const bool inet = s->uplink && s->up && !s->down;
++
++	m[L_POWER] = s->updating ? FAST : ON;
++	m[L_INET] = inet ? ON : s->uplink ? SLOW : OFF;
++	m[L_WIFI] = s->fallback || (s->client && !s->joined) ? SLOW :
++	    s->ap || s->client ? ON : OFF;
++	m[L_LAN] = !s->lan ? OFF : s->traffic ? FAST : ON;
++	m[L_ERR] = inet ? OFF : ON;
++}
++
++/*
++ * The link of the WAN port: 1 when rc.router has to be told that it is gone
++ * (three seconds without, and the address is still there: dhcpcd did not
++ * notice), 2 when it is back after that, 0 otherwise.
++ */
++static int
++wan_link(bool link, bool up)
++{
++	static int gone;
++	static bool told;
++
++	if (link) {
++		gone = 0;
++		if (told) {
++			told = false;
++			return 2;
++		}
++	} else if (!told && ++gone >= 3 && up) {
++		told = true;
++		return 1;
++	}
++	return 0;
++}
++
++/* does the file have this text? */
++static bool
++has(const char *path, const char *text)
++{
++	char b[256];
++	ssize_t n;
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++
++	if (fd < 0)
++		return false;
++	n = read(fd, b, sizeof(b) - 1);
++	close(fd);
++	if (n < 0)
++		return false;
++	b[n] = '\0';
++	return strstr(b, text) != NULL;
++}
++
++#ifdef __NetBSD__
++static bool
++iflink(const struct ifaddrs *ifa, const char *name, uint64_t *pkts)
++{
++	const struct if_data *d;
++
++	for (; ifa != NULL; ifa = ifa->ifa_next)
++		if (ifa->ifa_addr != NULL && ifa->ifa_data != NULL &&
++		    ifa->ifa_addr->sa_family == AF_LINK &&
++		    strcmp(ifa->ifa_name, name) == 0) {
++			d = ifa->ifa_data;
++			if (pkts != NULL)
++				*pkts = d->ifi_ipackets + d->ifi_opackets;
++			return d->ifi_link_state == LINK_STATE_UP;
++		}
++	return false;
++}
++
++static void
++led_set(int pin, int mode)
++{
++	char name[32];
++
++	snprintf(name, sizeof(name), "hw.led.gpio%d", pin);
++	(void)sysctlbyname(name, NULL, NULL, &mode, sizeof(mode));
++}
++
++static int
++leds(const int *pin)
++{
++	static const int all[] = { 31, 32, 33, 34, 35, 39, 42 };
++	int m[NLED], last[NLED] = { -1, -1, -1, -1, -1 };
++	uint64_t pkts = 0, before = 0;
++	struct ifaddrs *ifa;
++	struct in_addr gw;
++	struct state s;
++	bool any = false, wifi, wan, used;
++
++	for (int i = 0; i < NLED; i++)
++		any = any || pin[i] != 0;
++	for (size_t k = 0; any && k < __arraycount(all); k++) {
++		used = false;
++		for (int i = 0; i < NLED; i++)
++			used = used || pin[i] == all[k];
++		if (!used)
++			led_set(all[k], OFF);
++	}
++	while (!stop) {
++		if (getifaddrs(&ifa) != 0)
++			ifa = NULL;
++		memset(&s, 0, sizeof(s));
++		wifi = has("/tmp/uplink", "bnw0");
++		wan = iflink(ifa, "wan0", NULL);
++		s.up = wan_state(&gw);
++		s.client = access("/var/run/wpa_supplicant.pid", F_OK) == 0;
++		s.joined = s.client && iflink(ifa, "bnw0", NULL);
++		s.uplink = wifi ? s.joined : wan;
++		s.down = has(OUTFILE, "\"down\":true");
++		s.fallback = access("/tmp/wifi.fallback", F_OK) == 0;
++		s.ap = access("/var/run/hostapd.pid", F_OK) == 0;
++		s.lan = iflink(ifa, "bcmeth0", &pkts);
++		s.traffic = pkts != before;
++		before = pkts;
++		s.updating = has("/tmp/update.state", "step=write") ||
++		    has("/tmp/update.state", "step=head");
++		if (ifa != NULL)
++			freeifaddrs(ifa);
++		led_modes(&s, m);
++		for (int i = 0; i < NLED; i++)
++			if (pin[i] != 0 && m[i] != last[i]) {
++				led_set(pin[i], m[i]);
++				last[i] = m[i];
++			}
++		if (!wifi)
++			switch (wan_link(wan, s.up)) {
++			case 1:
++				(void)system("/bin/sh /etc/rc.router wanlost");
++				break;
++			case 2:
++				(void)system("/bin/sh /etc/rc.router wanback");
++				break;
++			}
++		sleep(1);
++	}
++	return 0;
++}
++#else
++static int
++leds(const int *pin)
++{
++
++	(void)pin;
++	return 1;
++}
++#endif
++
 +static void
 +onsig(int sig)
 +{
@@ -4195,18 +4827,32 @@ index 000000000..a37c04c8a
 +	static const char *servers[] = { "pool.ntp.org",
 +	    "time.cloudflare.com" };
 +	const char *own = NULL;
-+	bool fg = false;
++	bool fg = false, led = false;
++	int pin[NLED] = { 0 };
 +	time_t next, ntp_next = 0;
 +	int c, s, turn = 0;
 +
-+	while ((c = getopt(argc, argv, "fn:")) != -1)
++	while ((c = getopt(argc, argv, "fln:P:I:W:L:E:")) != -1)
 +		switch (c) {
 +		case 'f':	fg = true; break;
 +		case 'n':	own = optarg; break;
++		case 'l':	led = true; break;
++		case 'P':	pin[L_POWER] = atoi(optarg); break;
++		case 'I':	pin[L_INET] = atoi(optarg); break;
++		case 'W':	pin[L_WIFI] = atoi(optarg); break;
++		case 'L':	pin[L_LAN] = atoi(optarg); break;
++		case 'E':	pin[L_ERR] = atoi(optarg); break;
 +		default:
 +			fprintf(stderr, "usage: spwatch [-f] [-n server]\n");
 +			return 1;
 +		}
++	if (led) {
++		if (!fg && daemon(0, 0) < 0)
++			err(1, "daemon");
++		signal(SIGTERM, onsig);
++		signal(SIGINT, onsig);
++		return leds(pin);
++	}
 +	if ((s = socket(AF_INET, ICMP_SOCK | SOCK_CLOEXEC, IPPROTO_ICMP)) < 0)
 +		err(1, "socket");
 +	if (!fg && daemon(0, 0) < 0)
@@ -4234,10 +4880,10 @@ index 000000000..a37c04c8a
 +}
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwebd.html b/distrib/evbmips/bcm63381ramdisk/spwebd.html
 new file mode 100644
-index 000000000..bec447047
+index 000000000..3071433c4
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwebd.html
-@@ -0,0 +1,873 @@
+@@ -0,0 +1,921 @@
 +<!doctype html>
 +<html lang="el">
 +<head>
@@ -4508,7 +5154,7 @@ index 000000000..bec447047
 +<div class="big" id="l1st" style="font-size:18px">—</div>
 +<form id="fl1" style="margin-top:8px"><div class="row"><label>Θύρες που το παίρνουν</label><div class="inline pb" id="l1b"><label><input type="checkbox" value="1"> 1</label><label><input type="checkbox" value="2"> 2</label><label><input type="checkbox" value="4"> 3</label><label><input type="checkbox" value="8"> 4</label></div></div>
 +<button type="submit">Αλλαγή</button><div class="msg" id="l1msg"></div></form>
-+<p class="note">Οι θύρες που τσεκάρεις γίνονται δεύτερο δίκτυο (192.168.3.x) και βγαίνουν στο internet από το Wi-Fi, όταν το Wi-Fi είναι σε λειτουργία «Παίρνει internet από άλλο Wi-Fi». Οι υπόλοιπες συνεχίζουν από τη θύρα WAN. Το panel μένει στο http://192.168.1.1/ και από αυτές.</p>
++<p class="note">Οι θύρες που τσεκάρεις γίνονται δεύτερο δίκτυο (192.168.3.x) και βγαίνουν στο internet από το Wi-Fi, όταν το Wi-Fi είναι σε λειτουργία «Παίρνει internet από άλλο Wi-Fi». Οι υπόλοιπες συνεχίζουν από τη θύρα WAN. Το panel μένει στην ίδια διεύθυνση και από αυτές.</p>
 +<h2 style="margin-top:18px">Θύρες για άλλο router</h2>
 +<form id="fpp"><div class="row"><label>Ξεχωριστή ομάδα</label><div class="inline pb" id="ppb"><label><input type="checkbox" value="1"> 1</label><label><input type="checkbox" value="2"> 2</label><label><input type="checkbox" value="4"> 3</label><label><input type="checkbox" value="8"> 4</label></div></div>
 +<button type="submit">Αλλαγή</button><div class="msg" id="ppmsg"></div></form>
@@ -4548,7 +5194,7 @@ index 000000000..bec447047
 +<section class="panel"><h2>Εργαλεία τεχνικού</h2>
 +<div class="row"><label for="tt">Στόχος</label><div class="inline"><input type="text" id="tt" placeholder="π.χ. 9.9.9.9 ή example.com" autocomplete="off" spellcheck="false"><input type="text" id="tp" placeholder="θύρα" inputmode="numeric" style="flex:0 0 84px"></div></div>
 +<div class="tools" id="tb1"><button type="button" data-t="ping">Ping</button><button type="button" data-t="trace">Traceroute</button><button type="button" data-t="port">Έλεγχος θύρας</button><button type="button" data-t="dns">DNS</button><button type="button" data-t="wol">Wake-on-LAN</button></div>
-+<div class="tools" id="tb2"><button type="button" class="alt" data-t="scan">Σάρωση Wi-Fi</button><button type="button" class="alt" data-t="arp">Πίνακας ARP</button><button type="button" class="alt" data-t="routes">Διαδρομές</button><button type="button" class="alt" data-t="ifs">Μετρητές δικτύων</button><button type="button" class="alt" data-t="conns">Συνδέσεις NAT</button></div>
++<div class="tools" id="tb2"><button type="button" class="alt" data-t="scan">Σάρωση Wi-Fi</button><button type="button" class="alt" data-t="logs">Αρχεία καταγραφής</button><button type="button" class="alt" data-t="arp">Πίνακας ARP</button><button type="button" class="alt" data-t="routes">Διαδρομές</button><button type="button" class="alt" data-t="ifs">Μετρητές δικτύων</button><button type="button" class="alt" data-t="conns">Συνδέσεις NAT</button></div>
 +<h2 style="margin-top:18px">Έλεγχος δικτύου</h2>
 +<div class="row"><label for="ti">Δίκτυο</label><div><select id="ti"><option value="bcmeth0">LAN</option><option value="wan0">WAN</option><option value="lan1">LAN 2</option><option value="bnw0">Wi-Fi</option></select></div></div>
 +<div class="tools" id="tb3"><button type="button" data-t="sweep">Σάρωση συσκευών</button><button type="button" data-t="dhcpd">Ποιος δίνει DHCP</button><button type="button" data-t="lldp">Γείτονας switch (LLDP/CDP)</button><button type="button" data-t="vlan">VLAN</button></div>
@@ -4588,6 +5234,17 @@ index 000000000..bec447047
 +<form id="fhn"><div class="row"><label for="hname">Όνομα</label><input type="text" id="hname" autocomplete="off" spellcheck="false" maxlength="32"></div>
 +<button type="submit">Αποθήκευση</button><div class="msg" id="hnmsg"></div></form>
 +<p class="note">Με αυτό το όνομα το βρίσκεις στο δίκτυο (π.χ. http://speedport.lan/) και εμφανίζεται στο Home Assistant. Μικρά λατινικά, αριθμοί και παύλα.</p></section>
++<section class="panel"><h2>Διεύθυνση router</h2>
++<form id="fip"><div class="row"><label for="lanip">Διεύθυνση</label><input type="text" id="lanip" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="15"></div>
++<button type="submit">Αλλαγή και επανεκκίνηση</button><div class="msg" id="ipmsg"></div></form>
++<p class="note">Σε αυτή ανοίγει το panel. Βάλε άλλη από το router που σου δίνει internet, π.χ. 192.168.10.1. Αλλάζουν μαζί και οι διευθύνσεις των συσκευών: όσες είναι συνδεδεμένες πρέπει να ξανασυνδεθούν.</p></section>
++<section class="panel"><h2>LED</h2>
++<div class="tools" id="ledt"></div>
++<form id="fled"><div id="ledr"></div><button type="submit">Αποθήκευση</button><div class="msg" id="ledmsg"></div></form>
++<p class="note">Πάτα έναν αριθμό: εκείνο το LED αναβοσβήνει γρήγορα για 5 δευτερόλεπτα. Μετά διάλεξε τι θα δείχνει το καθένα. Internet: σταθερό όταν δουλεύει, αναβοσβήνει όταν υπάρχει μόνο σύνδεση. Wi-Fi: αναβοσβήνει όταν ψάχνει δίκτυο ή είναι ανοιχτό το εφεδρικό. LAN: αναβοσβήνει όταν περνάνε δεδομένα. Λειτουργία: αναβοσβήνει γρήγορα στην αναβάθμιση, τότε μην κλείσεις το ρεύμα. Βλάβη: ανάβει όταν δεν υπάρχει internet.</p></section>
++<section class="panel"><h2>Οθόνη ESP32</h2><div class="big" id="scst">—</div>
++<p class="note" style="margin:8px 0 12px">Δίνει σε μια μικρή οθόνη στο δίκτυό σου αν υπάρχει internet, την ταχύτητα, πόσες συσκευές είναι συνδεδεμένες και το φορτίο του router. Δεν θέλει κωδικό, οπότε τα βλέπει όποιος είναι στο δίκτυο. Δεν δίνει ονόματα, διευθύνσεις ή ρυθμίσεις.</p>
++<button type="button" id="scon">Άνοιγμα</button><button type="button" class="x" id="scoff" style="margin-left:8px;padding:7px 12px">Κλείσιμο</button><div class="msg" id="scmsg"></div></section>
 +<section class="panel"><h2>Κωδικός panel</h2>
 +<form id="fk"><div class="row"><label for="k1">Νέος κωδικός</label><input type="password" id="k1" autocomplete="new-password"></div>
 +<div class="row"><label for="k2">Ξανά</label><input type="password" id="k2" autocomplete="new-password"></div>
@@ -4600,6 +5257,7 @@ index 000000000..bec447047
 +<section class="panel"><h2>Αναβάθμιση</h2><div class="big" id="upver" style="font-size:18px">—</div>
 +<div class="inline" style="margin-top:10px"><input type="file" id="upfile" accept=".spfw"><button type="button" id="upsend" style="white-space:nowrap">Έλεγχος αρχείου</button></div>
 +<div class="bar hide" id="upbar" style="margin-top:10px"><i id="upbi"></i></div><div class="msg" id="upmsg" role="status"></div>
++<p class="note hide" id="upprev"></p><button type="button" class="x hide" id="upback" style="padding:7px 12px">Γύρνα στην προηγούμενη</button>
 +<button type="button" class="danger hide" id="upgo">Εγκατάσταση και επανεκκίνηση</button>
 +<p class="note">Διάλεξε αρχείο .spfw. Πριν γραφτεί οτιδήποτε, το router ελέγχει το αρχείο και το εργοστασιακό λογισμικό. Οι ρυθμίσεις μένουν. Αν κοπεί το ρεύμα στη μέση, το router ξεκινάει με το εργοστασιακό λογισμικό. Βάζε μόνο αρχεία που έφτιαξες εσύ ή που εμπιστεύεσαι.</p></section>
 +<section class="panel"><h2>Επανεκκίνηση</h2>
@@ -4711,7 +5369,7 @@ index 000000000..bec447047
 + x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
 + x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 +function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='lastnet'?'Είναι το μόνο δίκτυο που έχει για να πάρει internet. Πρόσθεσε πρώτα άλλο ή κλείσε το Wi-Fi.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='vpnkey'?'Κάποιο κλειδί δεν είναι σωστό: τα κλειδιά WireGuard έχουν 44 χαρακτήρες και τελειώνουν σε =.':r.error==='vpnaddr'?'Η διεύθυνση στο VPN θέλει μορφή όπως 10.5.0.2/32.':r.error==='vpnhost'?'Γράψε τον διακομιστή (όνομα ή IP) και τη θύρα του.':r.error==='vpnresolve'?'Το όνομα του διακομιστή δεν βρέθηκε· έλεγξε το ή ότι υπάρχει internet.':r.error==='limit'?'Γράψε τη διεύθυνση της συσκευής και όριο από 0.064 έως 1000 Mbit/s.':r.error==='lanip'?'Η διεύθυνση πρέπει να είναι συσκευής του τοπικού δικτύου (ίδιο δίκτυο με το router, όχι το ίδιο το router).':r.error==='ipused'?'Αυτή η διεύθυνση είναι ήδη κρατημένη για άλλη συσκευή.':r.error==='full'?'Ο πίνακας γέμισε (έως 32)· αφαίρεσε κάτι πρώτα.':r.error==='dnsup'?'Γράψε έως 3 διευθύνσεις IP χωρισμένες με κόμμα.':r.error==='hostname'?'Το όνομα θέλει 1 έως 32 μικρά λατινικά γράμματα, αριθμούς ή παύλα.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
++function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='private'?'Θέλει ιδιωτική διεύθυνση, π.χ. 192.168.10.1.':r.error==='wannet'?'Αυτό το δίκτυο το έχει το router που σου δίνει internet. Διάλεξε άλλο, π.χ. 192.168.10.1.':r.error==='lan1net'?'Αυτό το δίκτυο το έχουν οι θύρες του δεύτερου internet.':r.error==='inrange'?'Αυτή τη διεύθυνση τη μοιράζει ο DHCP server. Διάλεξε άλλο τελευταίο αριθμό, π.χ. 1.':r.error==='twice'?'Το ίδιο LED είναι σε δύο θέσεις.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='lastnet'?'Είναι το μόνο δίκτυο που έχει για να πάρει internet. Πρόσθεσε πρώτα άλλο ή κλείσε το Wi-Fi.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='vpnkey'?'Κάποιο κλειδί δεν είναι σωστό: τα κλειδιά WireGuard έχουν 44 χαρακτήρες και τελειώνουν σε =.':r.error==='vpnaddr'?'Η διεύθυνση στο VPN θέλει μορφή όπως 10.5.0.2/32.':r.error==='vpnhost'?'Γράψε τον διακομιστή (όνομα ή IP) και τη θύρα του.':r.error==='vpnresolve'?'Το όνομα του διακομιστή δεν βρέθηκε· έλεγξε το ή ότι υπάρχει internet.':r.error==='limit'?'Γράψε τη διεύθυνση της συσκευής και όριο από 0.064 έως 1000 Mbit/s.':r.error==='lanip'?'Η διεύθυνση πρέπει να είναι συσκευής του τοπικού δικτύου (ίδιο δίκτυο με το router, όχι το ίδιο το router).':r.error==='ipused'?'Αυτή η διεύθυνση είναι ήδη κρατημένη για άλλη συσκευή.':r.error==='full'?'Ο πίνακας γέμισε (έως 32)· αφαίρεσε κάτι πρώτα.':r.error==='dnsup'?'Γράψε έως 3 διευθύνσεις IP χωρισμένες με κόμμα.':r.error==='hostname'?'Το όνομα θέλει 1 έως 32 μικρά λατινικά γράμματα, αριθμούς ή παύλα.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
 +function fail(){if($('map').firstChild){$('map').classList.add('dim');$('mapdot').className='dot bad';set('mapst','Το Speedport δεν απαντά')}$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 +function poll(){req('GET','/api/status',null,function(st,s){
 + if(st===0)return fail();
@@ -4720,13 +5378,14 @@ index 000000000..bec447047
 + if(st!==200)return fail();
 + if(s.setup){show('main',false);show('login',false);show('setup',true);set('state','πρώτη φορά');mood('happy','Γεια σου!','Όρισε κωδικό για το panel.');return}
 + show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s);if(!upnow){upnow=' ';upinfo()}})}
-+var fsig=null,ssig=null,lsig=null,msig=null,dirtyN=false,dirtyH=false,dirtyV=false;
++var fsig=null,ssig=null,lsig=null,msig=null,dirtyN=false,dirtyH=false,dirtyA=false,dirtyE=false,dirtyV=false;
 +function trow(tb,cells,btn,attrs){var tr=document.createElement('tr');cells.forEach(function(c){var td=document.createElement('td');td.textContent=c;tr.appendChild(td)});
 + var td=document.createElement('td');td.style.textAlign='right';if(btn){var b=document.createElement('button');b.type='button';b.className='x';b.textContent=btn;Object.keys(attrs).forEach(function(k){b.setAttribute('data-'+k,attrs[k])});td.appendChild(b)}tr.appendChild(td);tb.appendChild(tr)}
 +function tables(s){set('flst',s.flash==='saved'?'Οι ρυθμίσεις αποθηκεύονται μόνες τους στη flash του router και μένουν και χωρίς ρεύμα.':s.flash==='error'?'Προσοχή: η αποθήκευση των ρυθμίσεων στη flash απέτυχε. Κράτα ένα «Αντίγραφο ρυθμίσεων».':'Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα. Κράτα ένα «Αντίγραφο ρυθμίσεων».');var f=s.forwards||[],st=s.statics||[],ls=s.leases||[],c=s.conf||{},sig;
 + sig=f.join('|');if(sig!==fsig){fsig=sig;$('fwb').textContent='';f.forEach(function(l){var p=l.split(' ');trow($('fwb'),[p[0].toUpperCase(),p[1],p[2],p[3]],'Αφαίρεση',{proto:p[0],ext:p[1]})});if(!f.length)trow($('fwb'),['Κανένα ακόμη.','','',''],null)}
 + var lm=s.limits||[];sig=lm.join('|');if(sig!==msig){msig=sig;$('lmb').textContent='';function mb(k){return +k?(k/1000).toLocaleString('el-GR')+' Mbit/s':'χωρίς όριο'}
 +  lm.forEach(function(l){var p=l.split(' '),h=ls.filter(function(x){return x.ip===p[0]})[0];trow($('lmb'),[(h&&h.host&&h.host!=='-'?h.host+' · ':'')+p[0],mb(p[1]),mb(p[2])],'Αφαίρεση',{lim:p[0]})});if(!lm.length)trow($('lmb'),['Κανένα όριο.','',''],null)}
++ set('scst',c.SCREEN_ON==='yes'?'Ανοιχτή στο δίκτυο':'Κλειστή');
 + set('isst',c.ISOLATE==='yes'?'Απομονωμένο':'Ανοιχτό προς το δίκτυο του σπιτιού');
 + sig=st.join('|');if(sig!==ssig){ssig=sig;$('stb').textContent='';st.forEach(function(l){var p=l.split(' ');trow($('stb'),[p[0],p[1]],'Αφαίρεση',{mac:p[0]})});if(!st.length)trow($('stb'),['Καμία ακόμη.',''],null)}
 + sig=ls.map(function(l){return l.mac+' '+l.ip+' '+l.host}).join('|');if(sig!==lsig){lsig=sig;var sel=$('stdev'),dl=$('fwips');while(sel.options.length>1)sel.remove(1);dl.textContent='';
@@ -4734,6 +5393,7 @@ index 000000000..bec447047
 + var up=c.DNS_UP||'';set('dnst',up?up.split(',').join(' · '):((s.dns||[]).join(' · ')||'—'));
 + if(!dirtyN){var known=[].some.call($('dnsel').options,function(o){return o.value===up});$('dnsel').value=known?up:'custom';$('dnc').value=up;show('dncrow',!known)}
 + if(!dirtyH)$('hname').value=c.HOSTNAME||'';
++ if(!dirtyA)$('lanip').value=c.LAN_IP||'';ledform(c);
 + var hs=s.vpn_handshake||'';set('vpst',c.VPN_ON!=='yes'?'Κλειστό':!s.vpn_up?'Δεν ξεκίνησε':(!hs||hs.charAt(0)==='(')?'Προσπαθεί να συνδεθεί…':'Συνδεδεμένο · '+(c.VPN_HOST||''));
 + $('vpkey').placeholder=s.vpn_key?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'';
 + if(!dirtyV){$('vpaddr').value=c.VPN_ADDR||'';$('vppeer').value=c.VPN_PEER||'';$('vphost').value=c.VPN_HOST||'';$('vpport').value=(c.VPN_ENDPOINT||'').split(':')[1]||'';$('vpdns').value=c.VPN_DNS||''}}
@@ -4905,7 +5565,7 @@ index 000000000..bec447047
 +['change','click'].forEach(function(e){$('fl1').addEventListener(e,function(){dirtyL=true})});
 +$('fl1').addEventListener('submit',function(e){e.preventDefault();var m=0;
 + [].forEach.call($('l1b').querySelectorAll('input'),function(x){if(x.checked)m|=+x.value});
-+ if(m&&!confirm('Οι θύρες που διάλεξες θα πάρουν νέες διευθύνσεις (192.168.3.x) και internet από το Wi-Fi. Το panel μένει στο http://192.168.1.1/. Συνέχεια;'))return;
++ if(m&&!confirm('Οι θύρες που διάλεξες θα πάρουν νέες διευθύνσεις (192.168.3.x) και internet από το Wi-Fi. Το panel μένει στην ίδια διεύθυνση. Συνέχεια;'))return;
 + req('POST','/api/lan1',form({mask:m}),function(st,r){if(st===200){dirtyL=false;msg('l1msg',true,'Έγινε. Βγάλε και ξαναβάλε το καλώδιο στις συσκευές για να πάρουν νέα διεύθυνση.');setTimeout(poll,4000)}else msg('l1msg',false,why(st,r))})});
 +$('devs').addEventListener('click',function(e){var ip=e.target.getAttribute&&e.target.getAttribute('data-ip');if(!ip)return;var on=e.target.getAttribute('data-on');
 + if(on==='yes'&&!confirm('Να κοπεί το internet στη συσκευή '+ip+'; Θα συνεχίσει να βλέπει το router και το τοπικό δίκτυο.'))return;
@@ -4939,6 +5599,27 @@ index 000000000..bec447047
 +$('fdn').addEventListener('submit',function(e){e.preventDefault();var v=$('dnsel').value==='custom'?$('dnc').value.replace(/\s+/g,''):$('dnsel').value;
 + req('POST','/api/dnsup',form({servers:v}),function(st,r){if(st===200){dirtyN=false;msg('dnmsg',true,'Αποθηκεύτηκε και ισχύει ήδη.');poll()}else msg('dnmsg',false,why(st,r))})});
 +$('hname').addEventListener('input',function(){dirtyH=true});
++$('lanip').addEventListener('input',function(){dirtyA=true});
++$('fip').addEventListener('submit',function(e){e.preventDefault();var ip=$('lanip').value.trim();
++ if(!confirm('Το router θα πάρει τη διεύθυνση '+ip+' και θα ξεκινήσει ξανά. Το panel θα ανοίγει στο http://'+ip+'/. Συνέχεια;'))return;
++ req('POST','/api/lanip',form({ip:ip}),function(st,r){if(st!==200){msg('ipmsg',false,why(st,r));return}
++  msg('ipmsg',true,'Αποθηκεύεται…');var n=0;(function w(){req('GET','/api/status',null,function(s2,r2){
++   if(s2===200&&r2.flash==='saved'){req('POST','/api/reboot','',function(){clearInterval(timer);var m=$('ipmsg');m.className='msg ok';m.textContent='Ξεκινάει ξανά. Σε ένα λεπτό άνοιξε ';var a=el('a','','http://'+ip+'/');a.href='http://'+ip+'/';m.appendChild(a);m.appendChild(document.createTextNode(' (βγάλε και ξαναβάλε το καλώδιο ή το Wi-Fi της συσκευής σου).'))})}
++   else if(n++<15)setTimeout(w,1000);else msg('ipmsg',false,'Δεν αποθηκεύτηκε στη flash. Κάνε επανεκκίνηση αργότερα από το κουμπί.')})})()})});
++var LEDP=[31,32,33,34,35,39,42],LEDN=[['power','LED_POWER','Λειτουργία'],['inet','LED_INET','Internet'],['wifi','LED_WIFI','Wi-Fi'],['lan','LED_LAN','LAN'],['err','LED_ERR','Βλάβη']];
++LEDP.forEach(function(p,i){var b=el('button','alt','LED '+(i+1));b.type='button';b.addEventListener('click',function(){
++ [].forEach.call($('ledt').children,function(x){x.disabled=true});
++ var set=function(v,cb){req('POST','/api/tool',form({tool:'led',target:p+' '+v}),cb)},end=function(){[].forEach.call($('ledt').children,function(x){x.disabled=false})};
++ set(3,function(st,r){if(st!==200){msg('ledmsg',false,why(st,r));end();return}msg('ledmsg',true,'Αναβοσβήνει το LED '+(i+1)+'…');
++  setTimeout(function(){set(0,function(){$('ledmsg').textContent='';end();ledsave(true)})},5000)})});$('ledt').appendChild(b)});
++LEDN.forEach(function(n){var d=el('div','row'),l=el('label','',n[2]),s=el('select');s.id='led_'+n[0];l.htmlFor=s.id;s.appendChild(new Option('κανένα',''));
++ LEDP.forEach(function(p,i){s.appendChild(new Option('LED '+(i+1),p))});s.addEventListener('change',function(){dirtyE=true});d.appendChild(l);d.appendChild(s);$('ledr').appendChild(d)});
++function ledform(c){if(!dirtyE)LEDN.forEach(function(n){$('led_'+n[0]).value=c[n[1]]||''})}
++/* again: the LED that was tried shows its own state again */
++function ledsave(again){var o={},c=(lastS||{}).conf||{},any=false;LEDN.forEach(function(n){o[n[0]]=again?c[n[1]]||'':$('led_'+n[0]).value;any=any||o[n[0]]});
++ if(again&&!any)return;
++ req('POST','/api/leds',form(o),function(st,r){if(st===200){if(!again){dirtyE=false;msg('ledmsg',true,'Αποθηκεύτηκε.');poll()}}else msg('ledmsg',false,why(st,r))})}
++$('fled').addEventListener('submit',function(e){e.preventDefault();ledsave(false)});
 +$('fhn').addEventListener('submit',function(e){e.preventDefault();
 + req('POST','/api/hostname',form({name:$('hname').value.trim().toLowerCase()}),function(st,r){if(st===200){dirtyH=false;msg('hnmsg',true,'Αποθηκεύτηκε.');poll()}else msg('hnmsg',false,why(st,r))})});
 +['vpkey','vpaddr','vppeer','vppsk','vphost','vpport','vpdns'].forEach(function(i){$(i).addEventListener('input',function(){dirtyV=true})});
@@ -4954,6 +5635,8 @@ index 000000000..bec447047
 + req('POST','/api/limit',form({ip:$('lmip').value.trim(),down:d,up:u}),function(st,r){if(st===200){$('lmip').value='';$('lmdown').value='';$('lmup').value='';msg('lmmsg',true,'Το όριο ισχύει ήδη.');poll()}else msg('lmmsg',false,why(st,r))})});
 +$('lmb').addEventListener('click',function(e){var t=e.target,ip=t.getAttribute&&t.getAttribute('data-lim');if(!ip)return;t.disabled=true;
 + req('POST','/api/limit',form({ip:ip,down:0,up:0}),function(st,r){if(st===200){msg('lmmsg',true,'Το όριο αφαιρέθηκε.');poll()}else{t.disabled=false;msg('lmmsg',false,why(st,r))}})});
++function scr(on){req('POST','/api/screen',form({on:on?'yes':'no'}),function(st,r){if(st===200){msg('scmsg',true,on?'Άνοιξε. Η οθόνη θα συνδεθεί μόνη της.':'Έκλεισε.');poll()}else msg('scmsg',false,why(st,r))})}
++$('scon').addEventListener('click',function(){scr(true)});$('scoff').addEventListener('click',function(){scr(false)});
 +function iso(on){req('POST','/api/isolate',form({on:on?'yes':'no'}),function(st,r){if(st===200){msg('ismsg',true,on?'Έγινε. Οι συσκευές εδώ δεν βλέπουν πια το δίκτυο του σπιτιού.':'Έγινε. Το δίκτυο του σπιτιού φαίνεται ξανά.');poll()}else msg('ismsg',false,why(st,r))})}
 +$('ison').addEventListener('click',function(){iso(true)});$('isoff').addEventListener('click',function(){iso(false)});
 +$('dgrid').addEventListener('change',function(e){var t=e.target;if(t.tagName==='SELECT')devtag(t.getAttribute('data-mac'),t.value,t.getAttribute('data-name'))});
@@ -5074,14 +5757,22 @@ index 000000000..bec447047
 +  x.onerror=x.ontimeout=function(){msg('bkmsg',false,'Το router δεν απάντησε.')};x.send(new Blob([rd.result]))};
 + rd.readAsArrayBuffer(f)});
 +/* new system: the file goes up in pieces, the router checks and writes it */
-+var upnext='',upnow='',upbusy=false,UPSTEP={check:'Ελέγχει το αρχείο…',fallback:'Ελέγχει ότι το εργοστασιακό λογισμικό είναι εντάξει…',write:'Γράφει το νέο σύστημα. Μην κλείσεις το ρεύμα.',verify:'Διαβάζει και συγκρίνει ό,τι έγραψε. Μην κλείσεις το ρεύμα.',head:'Τελειώνει. Μην κλείσεις το ρεύμα.'},
++var upnext='',upnow='',upwant='',upbusy=false,UPSTEP={check:'Ελέγχει το αρχείο…',keep:'Κρατάει την τωρινή έκδοση…',fallback:'Ελέγχει ότι το εργοστασιακό λογισμικό είναι εντάξει…',write:'Γράφει το νέο σύστημα. Μην κλείσεις το ρεύμα.',verify:'Διαβάζει και συγκρίνει ό,τι έγραψε. Μην κλείσεις το ρεύμα.',head:'Τελειώνει. Μην κλείσεις το ρεύμα.'},
 +UPERR={format:'Αυτό δεν είναι αρχείο αναβάθμισης.',sum:'Το αρχείο έχει αλλοιωθεί. Κατέβασέ το ή φτιάξ\u2019 το ξανά.',short:'Το αρχείο δεν είναι ολόκληρο.',size:'Το αρχείο είναι πολύ μεγάλο.',board:'Το αρχείο είναι για άλλο μοντέλο router.',content:'Το αρχείο δεν έχει μέσα σύστημα που ξεκινάει σε αυτό το router.',nofile:'Το αρχείο δεν είναι πια στο router. Στείλ\u2019 το ξανά.',fallback:'Το εργοστασιακό λογισμικό δεν είναι εντάξει, οπότε δεν θα υπήρχε δρόμος επιστροφής.',badblock:'Η flash έχει χαλασμένο σημείο εκεί που θα γραφόταν το σύστημα.',updating:'Γίνεται ήδη αναβάθμιση.',order:'Η αποστολή μπερδεύτηκε. Δοκίμασε ξανά.'};
 +function upv(v){var m=/^NetBSD (\S+).*#(\d+)/.exec(v||'');return m?'NetBSD '+m[1]+' #'+m[2]:(v||'')}
 +function uperr(st,r){return st===401||st===0?why(st,r):UPERR[r.error]||'Δεν έγινε ('+(r.error||st)+').'}
 +function upbar(p){show('upbar',p>=0);if(p>=0)$('upbi').style.width=p+'%'}
 +function upend(ok,t){upbusy=false;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=false;upbar(-1);msg('upmsg',ok,t)}
 +function uplock(t){upbusy=true;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=true;msg('upmsg',true,t)}
-+function upinfo(){if(upbusy)return;req('GET','/api/update',null,function(st,r){if(st!==200)return;upnow=upv(r.version);upnext=r.next||'';set('upver','Τώρα τρέχει: '+upnow);
++/* the two systems in flash */
++function upslots(r){var pv=r.slot_prev?upv(r.slot_prev):'',nw=r.slot_new?upv(r.slot_new):'',on=r.slot_running,t='',fell=r.slot_fell==='yes';
++ if(on==='prev')t='Στη flash υπάρχει και η '+nw+', αλλά δεν χρησιμοποιείται: '+(fell?'δεν ξεκίνησε, ή διάλεξες εσύ να γυρίσεις πίσω.':'')+' Βάλε νεότερη έκδοση όταν είναι έτοιμη.';
++ else if(on==='new'&&pv)t=fell?'Από την επόμενη εκκίνηση τρέχει ξανά η '+pv+'.':'Κρατιέται και η προηγούμενη: '+pv+'. Αν μια νέα έκδοση δεν ξεκινήσει σε τρεις προσπάθειες, ξεκινάει μόνη της αυτή.';
++ else if(on==='new')t='Δεν υπάρχει προηγούμενη έκδοση στη flash. Θα κρατηθεί αυτή που τρέχει, όταν βάλεις νεότερη.';
++ show('upprev',!!t);set('upprev',t);show('upback',on==='new'&&!!pv&&!fell)}
++$('upback').addEventListener('click',function(){if(!confirm('Να ξεκινάει από εδώ και πέρα η προηγούμενη έκδοση; Το router θα κάνει επανεκκίνηση.'))return;
++ req('POST','/api/update/back','',function(st,r){if(st!==200)return msg('upmsg',false,r.error==='noprev'?'Δεν υπάρχει προηγούμενη έκδοση.':why(st,r));upwant='';uplock('Γίνεται επανεκκίνηση στην προηγούμενη έκδοση…');upreboot()})});
++function upinfo(){if(upbusy)return;req('GET','/api/update',null,function(st,r){if(st!==200)return;upnow=upv(r.version);upnext=r.next||'';set('upver','Τώρα τρέχει: '+upnow);upslots(r);
 + $('rbnote').textContent=upnext==='netbsd'?'Μετά την επανεκκίνηση ξεκινάει πάλι το NetBSD από τη flash.':upnext==='stock'?'Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό.':'Κλείνει και ξεκινάει ξανά το router.';
 + var s=r.state||{};if(r.running){uplock('');uppoll(false)}else if(s.step==='done')msg('upmsg',true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');else if(s.step)upfail(s)})}
 +function upfail(s){upend(false,(UPERR[s.error]||(s.error?'Η εγγραφή απέτυχε ('+s.error+').':'Η εγγραφή σταμάτησε απρόσμενα.'))+(s.error&&s.old==='kept'?' Δεν άλλαξε τίποτα στο router.':' Το router συνεχίζει να δουλεύει. Μην κλείσεις το ρεύμα και πάτα ξανά «Εγκατάσταση»· αλλιώς στην επόμενη εκκίνηση θα ξεκινήσει το εργοστασιακό λογισμικό.'));show('upgo',true)}
@@ -5091,10 +5782,13 @@ index 000000000..bec447047
 + if(s.step!=='done')return upfail(s);
 + upnext='netbsd';if(!boot)return upend(true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');
 + upbar(100);msg('upmsg',true,'Γράφτηκε και ελέγχθηκε. Γίνεται επανεκκίνηση, περίμενε περίπου ένα λεπτό…');
-+ req('POST','/api/reboot','',function(){var n=0;setTimeout(function w(){req('GET','/api/update',null,function(st2,r2){
-+  if(st2===200&&!(r2.state||{}).step){upnow=upv(r2.version);set('upver','Τώρα τρέχει: '+upnow);show('upgo',false);$('upfile').value='';upend(true,'Έτοιμο. Τρέχει το '+upnow+'.')}
++ upreboot()})}
++/* a new system that does not start is tried three times: that takes minutes */
++function upreboot(){req('POST','/api/reboot','',function(){var n=0;setTimeout(function w(){req('GET','/api/update',null,function(st2,r2){
++  if(st2===200&&!(r2.state||{}).step){upnow=upv(r2.version);set('upver','Τώρα τρέχει: '+upnow);show('upgo',false);$('upfile').value='';upslots(r2);
++   if(upwant&&upnow!==upwant)upend(false,'Η νέα έκδοση ('+upwant+') δεν ξεκίνησε. Το router γύρισε μόνο του στο '+upnow+'.');else upend(true,'Έτοιμο. Τρέχει το '+upnow+'.')}
 +  else if(st2===401)upend(false,why(401,{}));
-+  else if(++n>40)upend(false,'Το router δεν απάντησε μετά την επανεκκίνηση. Δες αν ο υπολογιστής είναι ακόμα στο δίκτυό του και ξαναφόρτωσε τη σελίδα.');else setTimeout(w,3000)})},20000)})})}
++  else if(++n>140)upend(false,'Το router δεν απάντησε μετά την επανεκκίνηση. Δες αν ο υπολογιστής είναι ακόμα στο δίκτυό του και ξαναφόρτωσε τη σελίδα.');else{if(n===40)msg('upmsg',true,'Αργεί. Αν η νέα έκδοση δεν ξεκινάει, το router δοκιμάζει τρεις φορές και γυρίζει στην προηγούμενη: περίμενε έως 6 λεπτά.');setTimeout(w,3000)}})},20000)})}
 +$('upfile').addEventListener('change',function(){show('upgo',false);$('upmsg').textContent=''});
 +$('upsend').addEventListener('click',function(){var f=$('upfile').files[0];if(!f){msg('upmsg',false,'Διάλεξε πρώτα το αρχείο .spfw.');return}
 + if(f.size>6291456){msg('upmsg',false,UPERR.size);return}show('upgo',false);
@@ -5102,7 +5796,7 @@ index 000000000..bec447047
 + rd.onload=function(){var d=new Uint8Array(rd.result),o=0;if(String.fromCharCode.apply(null,d.subarray(0,8))!=='SPFWUPD1'){msg('upmsg',false,UPERR.format);return}
 +  uplock('Στέλνει το αρχείο στο router…');upbar(0);
 +  (function next(){if(o>=d.length){msg('upmsg',true,'Το router ελέγχει το αρχείο…');req('POST','/api/update/check','',function(st,r){if(st!==200||r.error)return upend(false,uperr(st,r));
-+    var v=upv(r.version);upend(true,'Το αρχείο είναι σωστό: '+v+' ('+r.date+').'+(v===upnow?' Είναι η ίδια έκδοση με αυτή που τρέχει.':''));show('upgo',true)});return}
++    var v=upv(r.version);upwant=v;upend(true,'Το αρχείο είναι σωστό: '+v+' ('+r.date+').'+(v===upnow?' Είναι η ίδια έκδοση με αυτή που τρέχει.':''));show('upgo',true)});return}
 +   var e=Math.min(o+32768,d.length);req('POST','/api/update/data/'+o,d.slice(o,e),function(st,r){if(st!==200)return upend(false,uperr(st,r));o=e;upbar((100*o/d.length).toFixed(0));next()})})()};
 + rd.readAsArrayBuffer(f)});
 +$('upgo').addEventListener('click',function(){if(!confirm('Να εγκατασταθεί το νέο σύστημα; Κρατάει περίπου 2 λεπτά και μετά γίνεται επανεκκίνηση. Μην κλείσεις το ρεύμα.'))return;
@@ -5253,10 +5947,10 @@ index 000000000..5c0f3f7dc
 +.include <bsd.prog.mk>
 diff --git a/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c b/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c
 new file mode 100644
-index 000000000..4c8047171
+index 000000000..1a680d996
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/spwebd/spwebd.c
-@@ -0,0 +1,3876 @@
+@@ -0,0 +1,4239 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -5326,7 +6020,7 @@ index 000000000..4c8047171
 +#include <unistd.h>
 +
 +#define MAXREQ		65536	/* header + body */
-+#define MAXKV		64
++#define MAXKV		96
 +#define BLOCKFILE	"/etc/spdnsd.block"
 +#define LEASEFILE	"/tmp/dhcpd.leases"
 +#define WANSTATE	"/tmp/wan.state"
@@ -5336,6 +6030,7 @@ index 000000000..4c8047171
 +static const char *conffile = "/etc/router.conf";
 +/* "saved" or "error": the settings and the flash (see flash_save) */
 +#define FLASH_STATE	"/tmp/flash.state"
++#define CFG_MAXFILE	32768
 +static const char *keyfile = "/etc/spwebd.key";
 +static const char *pskfile = "/etc/wifi.psk";
 +static const char *mqttpass = "/etc/mqtt.pass";
@@ -6231,6 +6926,122 @@ index 000000000..4c8047171
 +		reply_err(fd, 500, "nomem");
 +	else
 +		reply_json(fd, 200, b.p);
++	free(b.p);
++}
++
++/*
++ * For a small display on the LAN, without the password: whether things
++ * work, counters, no names, addresses or settings.  Off unless SCREEN_ON.
++ *
++ *	inet	0 no uplink, 1 uplink but no answer from the Internet, 2 works
++ *	wifi	0 off, 1 on the air or joined, 2 searching, 3 own access
++ *		point because the other network was not found
++ *	rx, tx	bytes on the uplink; the display makes speeds of them
++ *	upd	progress of an update, or -1
++ */
++static void
++api_screen(int fd)
++{
++	struct buf b = { NULL, 0, 0 };
++	struct kv conf = { 0 }, wan = { 0 }, upd = { 0 };
++	struct ifaddrs *ifa, *i;
++	struct timeval boot;
++	struct uvmexp_sysctl u;
++	static uint64_t pcp[CPUSTATES];
++	uint64_t cp[CPUSTATES], tot = 0;
++	unsigned long long rx = 0, tx = 0;
++	const bool client = access("/var/run/wpa_supplicant.pid", F_OK) == 0;
++	const bool ap = access("/var/run/hostapd.pid", F_OK) == 0;
++	const bool fb = access("/tmp/wifi.fallback", F_OK) == 0;
++	bool link = false, joined = false, up;
++	char *ul = readfile("/tmp/uplink", 32), *w, *leases, *line, *next;
++	char name[16] = "wan0", ver[256] = "";
++	const char *s;
++	struct stat st;
++	int n = 0, inet;
++	long left;
++	size_t len;
++
++	kv_load(&conf, conffile);
++	s = kv_get(&conf, "SCREEN_ON");
++	if (s == NULL || strcmp(s, "yes") != 0) {
++		kv_free(&conf);
++		free(ul);
++		reply_err(fd, 404, "off");
++		return;
++	}
++	kv_free(&conf);
++	if (ul != NULL && strncmp(ul, "bnw0", 4) == 0)
++		strlcpy(name, "bnw0", sizeof(name));
++	free(ul);
++	if (getifaddrs(&ifa) == 0) {
++		for (i = ifa; i != NULL; i = i->ifa_next) {
++			const struct if_data *d = i->ifa_data;
++
++			if (i->ifa_addr == NULL || d == NULL ||
++			    i->ifa_addr->sa_family != AF_LINK)
++				continue;
++			if (strcmp(i->ifa_name, "bnw0") == 0)
++				joined = client &&
++				    d->ifi_link_state == LINK_STATE_UP;
++			if (strcmp(i->ifa_name, name) != 0)
++				continue;
++			link = d->ifi_link_state == LINK_STATE_UP;
++			rx = d->ifi_ibytes;
++			tx = d->ifi_obytes;
++		}
++		freeifaddrs(ifa);
++	}
++	kv_load(&wan, WANSTATE);
++	s = kv_get(&wan, "state");
++	up = link && s != NULL && strcmp(s, "up") == 0;
++	kv_free(&wan);
++	w = readfile("/tmp/watch.json", 256);
++	inet = !up ? 0 : w != NULL && strstr(w, "\"down\":true") != NULL ?
++	    1 : 2;
++	free(w);
++
++	leases = readfile(LEASEFILE, 32768);
++	if (leases != NULL && stat(LEASEFILE, &st) == 0)
++		for (line = leases; line != NULL; line = next) {
++			if ((next = strchr(line, '\n')) != NULL)
++				*next++ = '\0';
++			if (sscanf(line, "%*s %*s %ld", &left) == 1 &&
++			    left > (long)(time(NULL) - st.st_mtime))
++				n++;
++		}
++	free(leases);
++
++	bprintf(&b, "{\"v\":1,\"inet\":%d,\"wifi\":%d,\"clients\":%d,"
++	    "\"rx\":%llu,\"tx\":%llu,", inet,
++	    fb ? 3 : client && !joined ? 2 : ap || client ? 1 : 0, n, rx, tx);
++	len = sizeof(boot);
++	if (sysctlbyname("kern.boottime", &boot, &len, NULL, 0) == 0)
++		bprintf(&b, "\"uptime\":%lld,",
++		    (long long)(time(NULL) - boot.tv_sec));
++	len = sizeof(u);
++	if (sysctlbyname("vm.uvmexp2", &u, &len, NULL, 0) == 0 && u.npages > 0)
++		bprintf(&b, "\"mem\":%d,", (int)(100 - (u.free +
++		    u.filepages) * 100 / u.npages));
++	len = sizeof(cp);
++	if (sysctlbyname("kern.cp_time", cp, &len, NULL, 0) == 0) {
++		for (int k = 0; k < CPUSTATES; k++)
++			tot += cp[k] - pcp[k];
++		if (tot > 0)
++			bprintf(&b, "\"cpu\":%d,", (int)(100 *
++			    (tot - (cp[CP_IDLE] - pcp[CP_IDLE])) / tot));
++		memcpy(pcp, cp, sizeof(pcp));
++	}
++	len = sizeof(ver);
++	if (sysctlbyname("kern.version", ver, &len, NULL, 0) == 0 &&
++	    (s = strchr(ver, '#')) != NULL)
++		bprintf(&b, "\"ver\":%d,", atoi(s + 1));
++	kv_load(&upd, "/tmp/update.state");
++	s = kv_get(&upd, "step");
++	bprintf(&b, "\"upd\":%d}", s != NULL && strcmp(s, "error") != 0 &&
++	    kv_get(&upd, "pct") != NULL ? atoi(kv_get(&upd, "pct")) : -1);
++	kv_free(&upd);
++	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
 +	free(b.p);
 +}
 +
@@ -7239,6 +8050,25 @@ index 000000000..4c8047171
 +
 +/* The LAN kept out of the network the uplink is in. */
 +static void
++api_screenon(int fd, struct kv *f)
++{
++	const char *on = kv_get(f, "on");
++	struct kv conf = { 0 };
++
++	if (!yesno(on)) {
++		reply_err(fd, 400, "invalid");
++		return;
++	}
++	kv_load(&conf, conffile);
++	kv_set(&conf, "SCREEN_ON", on);
++	if (conf_save(&conf))
++		reply_json(fd, 200, "{\"saved\":true}");
++	else
++		reply_err(fd, 500, "save");
++	kv_free(&conf);
++}
++
++static void
 +api_isolate(int fd, struct kv *f)
 +{
 +	const char *on = kv_get(f, "on");
@@ -7328,6 +8158,173 @@ index 000000000..4c8047171
 +	}
 +	kv_free(&conf);
 +	run_rc("name");
++	reply_json(fd, 200, "{\"saved\":true}");
++}
++
++/* old prefix ("192.168.1.") to new at the start of each word of a file */
++static bool
++reprefix(const char *path, const char *old, const char *new)
++{
++	struct buf b = { NULL, 0, 0 };
++	char *data = readfile(path, CFG_MAXFILE), *p;
++	const size_t l = strlen(old);
++	bool ok;
++
++	if (data == NULL)
++		return true;		/* not there */
++	bput(&b, "", 0);
++	for (p = data; *p != '\0';) {
++		if ((p == data || isspace((u_char)p[-1])) &&
++		    strncmp(p, old, l) == 0) {
++			bput(&b, new, strlen(new));
++			p += l;
++		} else
++			bput(&b, p++, 1);
++	}
++	ok = b.p != NULL && (strcmp(b.p, data) == 0 ||
++	    writefile(path, b.p, 0644));
++	free(b.p);
++	free(data);
++	return ok;
++}
++
++/*
++ * The LAN gets the address ip: in router.conf with the DHCP range, and in
++ * the lists that have addresses of its devices.  Used from the next start.
++ */
++static bool
++lan_move(const char *ip)
++{
++	static const char *lists[] = { "/etc/dhcp.static",
++	    "/etc/limits.conf", "/etc/fwd.conf", "/etc/npf.blocked" };
++	struct kv conf = { 0 };
++	const char *old, *r;
++	char o[20], n[20], range[64];
++	unsigned int a, b;
++	bool ok = true;
++
++	kv_load(&conf, conffile);
++	old = kv_get(&conf, "LAN_IP");
++	if (old == NULL || strlen(old) > 15 || strrchr(old, '.') == NULL) {
++		kv_free(&conf);
++		return false;
++	}
++	strlcpy(o, old, sizeof(o));
++	strrchr(o, '.')[1] = '\0';
++	strlcpy(n, ip, sizeof(n));
++	strrchr(n, '.')[1] = '\0';
++	r = kv_get(&conf, "DHCP_RANGE");
++	if (r != NULL && sscanf(r, "%*u.%*u.%*u.%u-%*u.%*u.%*u.%u",
++	    &a, &b) == 2 && a < 256 && b < 256) {
++		snprintf(range, sizeof(range), "%s%u-%s%u", n, a, n, b);
++		kv_set(&conf, "DHCP_RANGE", range);
++	}
++	kv_set(&conf, "LAN_IP", ip);
++	for (size_t i = 0; strcmp(o, n) != 0 && i < __arraycount(lists); i++)
++		ok = reprefix(lists[i], o, n) && ok;
++	ok = ok && conf_save(&conf);
++	kv_free(&conf);
++	return ok;
++}
++
++/* same /24? */
++static bool
++same_net(const char *s, struct in_addr a)
++{
++	struct in_addr b;
++
++	return valid_ip(s, &b) &&
++	    (ntohl(a.s_addr) & ~0xffU) == (ntohl(b.s_addr) & ~0xffU);
++}
++
++static void
++api_lanip(int fd, struct kv *f)
++{
++	struct kv conf = { 0 }, wan = { 0 };
++	const char *ip = kv_get(f, "ip"), *r, *bad = NULL;
++	unsigned int x, y;
++	struct in_addr a;
++	char s[INET_ADDRSTRLEN];
++	uint32_t v;
++
++	if (!valid_ip(ip, &a)) {
++		reply_err(fd, 400, "invalid");
++		return;
++	}
++	v = ntohl(a.s_addr);
++	kv_load(&conf, conffile);
++	kv_load(&wan, WANSTATE);
++	r = kv_get(&conf, "DHCP_RANGE");
++	if (!((v >> 24) == 10 || (v >> 20) == 0xac1 || (v >> 16) == 0xc0a8) ||
++	    (v & 0xff) == 0 || (v & 0xff) == 255)
++		bad = "private";
++	else if (same_net(kv_get(&wan, "ip"), a) ||
++	    same_net(kv_get(&wan, "router"), a))
++		bad = "wannet";		/* the network of the uplink */
++	else if (same_net(kv_get(&conf, "LAN1_IP"), a))
++		bad = "lan1net";
++	else if (r != NULL && sscanf(r, "%*u.%*u.%*u.%u-%*u.%*u.%*u.%u",
++	    &x, &y) == 2 && (v & 0xff) >= x && (v & 0xff) <= y)
++		bad = "inrange";
++	kv_free(&conf);
++	kv_free(&wan);
++	if (bad != NULL) {
++		reply_err(fd, 400, bad);
++		return;
++	}
++	inet_ntop(AF_INET, &a, s, sizeof(s));
++	if (!lan_move(s)) {
++		reply_err(fd, 500, "save");
++		return;
++	}
++	reply_json(fd, 200, "{\"saved\":true}");
++}
++
++/* Which LED is which: the pins for the five purposes, empty for none. */
++static bool
++led_pin(const char *s)
++{
++	static const char *pins[] = { "31", "32", "33", "34", "35", "39",
++	    "42" };
++
++	for (size_t i = 0; i < __arraycount(pins); i++)
++		if (strcmp(s, pins[i]) == 0)
++			return true;
++	return false;
++}
++
++static void
++api_leds(int fd, struct kv *f)
++{
++	static const char *form[] = { "power", "inet", "wifi", "lan", "err" };
++	static const char *name[] = { "LED_POWER", "LED_INET", "LED_WIFI",
++	    "LED_LAN", "LED_ERR" };
++	struct kv conf = { 0 };
++	const char *v[5];
++
++	for (int i = 0; i < 5; i++) {
++		if ((v[i] = kv_get(f, form[i])) == NULL)
++			v[i] = "";
++		if (*v[i] != '\0' && !led_pin(v[i])) {
++			reply_err(fd, 400, "invalid");
++			return;
++		}
++		for (int k = 0; k < i; k++)
++			if (*v[i] != '\0' && strcmp(v[i], v[k]) == 0) {
++				reply_err(fd, 400, "twice");
++				return;
++			}
++	}
++	kv_load(&conf, conffile);
++	for (int i = 0; i < 5; i++)
++		kv_set(&conf, name[i], v[i]);
++	if (!conf_save(&conf)) {
++		kv_free(&conf);
++		reply_err(fd, 500, "save");
++		return;
++	}
++	kv_free(&conf);
++	run_rc("leds");
 +	reply_json(fd, 200, "{\"saved\":true}");
 +}
 +
@@ -7534,7 +8531,6 @@ index 000000000..4c8047171
 +	{ "mqtt.pass", 0600 },
 +};
 +#define NCFG		__arraycount(cfgfiles)
-+#define CFG_MAXFILE	32768
 +
 +static const char *
 +cfg_path(size_t i, char *tmp, size_t size)
@@ -7866,6 +8862,9 @@ index 000000000..4c8047171
 +		reply_err(fd, strcmp(bad, "save") == 0 ? 500 : 400, bad);
 +		return;
 +	}
++	/* the address stays, and with it those of the devices */
++	if (!lan_move(listen_addr))
++		syslog(LOG_ERR, "restore: LAN address");
 +	reply_json(fd, 200, "{\"saved\":true}");
 +	/* the services again, after the answer has gone */
 +	(void)system("/bin/sh /etc/rc.router apply >>/tmp/apply.log 2>&1 &");
@@ -8465,6 +9464,23 @@ index 000000000..4c8047171
 +		argv[n++] = __UNCONST("/etc/rc.router");
 +		argv[n++] = __UNCONST("txset");
 +		argv[n++] = __UNCONST(target);
++	} else if (strcmp(tool, "led") == 0) {
++		/* "33 1": pin and 0 off, 1 on, 2 slow, 3 fast */
++		strlcpy(a1, target, sizeof(a1));
++		if (strlen(a1) != 4 || a1[2] != ' ' || a1[3] < '0' ||
++		    a1[3] > '3' || (a1[2] = '\0', !led_pin(a1))) {
++			reply_err(fd, 400, "target");
++			return;
++		}
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("led");
++		argv[n++] = a1;
++		argv[n++] = a1 + 3;
++	} else if (strcmp(tool, "logs") == 0) {
++		argv[n++] = __UNCONST("/bin/sh");
++		argv[n++] = __UNCONST("/etc/rc.router");
++		argv[n++] = __UNCONST("logs");
 +	} else if (strcmp(tool, "wmm") == 0) {
 +		if (strcmp(target, "0") != 0 && strcmp(target, "1") != 0) {
 +			reply_err(fd, 400, "target");
@@ -8707,6 +9723,28 @@ index 000000000..4c8047171
 +		}
 +		pclose(p);
 +	}
++	/* the two systems in flash: which run, which was given up */
++	if (!running &&
++	    (p = popen(SPUPDATE " info 2>/dev/null", "r")) != NULL) {
++		while (fgets(ver, sizeof(ver), p) != NULL) {
++			char *eq = strchr(ver, '=');
++
++			ver[strcspn(ver, "\n")] = '\0';
++			if (eq == NULL)
++				continue;
++			*eq = '\0';
++			if (strcmp(ver, "new") == 0 ||
++			    strcmp(ver, "prev") == 0 ||
++			    strcmp(ver, "running") == 0 ||
++			    strcmp(ver, "fell") == 0 ||
++			    strcmp(ver, "ok") == 0) {
++				strlcpy(line, "slot_", sizeof(line));
++				strlcat(line, ver, sizeof(line));
++				bkv(&b, line, eq + 1);
++			}
++		}
++		pclose(p);
++	}
 +	status_file_kv(&b, "state", UPDSTATE);
 +	bend(&b, '}');
 +	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
@@ -8904,6 +9942,12 @@ index 000000000..4c8047171
 +		kv_free(&form);
 +		return;
 +	}
++	if (get && strcmp(r.path, "/api/screen") == 0) {
++		free(key);
++		cur_method = cur_path = NULL;	/* polled, not logged */
++		api_screen(fd);
++		return;
++	}
 +	if (r.key == NULL || !key_eq(r.key, key)) {
 +		free(key);
 +		sleep(1);	/* slow down guessing */
@@ -8962,6 +10006,13 @@ index 000000000..4c8047171
 +		api_update_check(fd);
 +		return;
 +	}
++	if (strcmp(r.path, "/api/update/back") == 0) {
++		if (update_running() || system(SPUPDATE " back") != 0)
++			reply_err(fd, 400, "noprev");
++		else
++			reply_json(fd, 200, "{\"saved\":true}");
++		return;
++	}
 +	if (strcmp(r.path, "/api/update/write") == 0) {
 +		api_update_write(fd);
 +		return;
@@ -9010,6 +10061,12 @@ index 000000000..4c8047171
 +		api_dnsup(fd, &form);
 +	else if (strcmp(r.path, "/api/hostname") == 0)
 +		api_hostname(fd, &form);
++	else if (strcmp(r.path, "/api/lanip") == 0)
++		api_lanip(fd, &form);
++	else if (strcmp(r.path, "/api/screen") == 0)
++		api_screenon(fd, &form);
++	else if (strcmp(r.path, "/api/leds") == 0)
++		api_leds(fd, &form);
 +	else if (strcmp(r.path, "/api/vpn") == 0)
 +		api_vpn(fd, &form);
 +	else if (strcmp(r.path, "/api/devtag") == 0)

@@ -354,10 +354,10 @@ index 000000000..82e18e5e1
 +#include <mips/mips/bus_space_alignstride_chipdep.c>
 diff --git a/sys/arch/evbmips/bcm63381/bcm63381reg.h b/sys/arch/evbmips/bcm63381/bcm63381reg.h
 new file mode 100644
-index 000000000..6b27672e2
+index 000000000..efd53a470
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcm63381reg.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,134 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -420,8 +420,19 @@ index 000000000..6b27672e2
 +#define	BCM63381_WDT_CTL	0x000000ec
 +#define	 BCM63381_WDT_STOP1	0x0000ee00	/* write both to stop */
 +#define	 BCM63381_WDT_STOP2	0x000000ee
++#define	 BCM63381_WDT_START1	0x0000ff00	/* and to start it again */
++#define	 BCM63381_WDT_START2	0x000000ff
++/*
++ * 80 s at 50 MHz, the count the first stage (spboot1) sets when it starts
++ * a new system for the first times; see hw.bcm63381.watchdog.
++ */
++#define	BCM63381_WDT_WATCH	4000000000U
 +#define	BCM63381_SOFTRST	0x000000f4
 +#define	 BCM63381_SOFTRST_RESET	0x00000001
++
++/* GPIO block at 0x10000180: five direction words (1 = output), five data */
++#define	BCM63381_GPIO_DIR(n)	(0x00000180 + ((n) >> 5) * 4)
++#define	BCM63381_GPIO_DATA(n)	(0x00000194 + ((n) >> 5) * 4)
 +
 +#define	BCM63381_NIRQ		64
 +#define	BCM63381_IRQ_UART0	0	/* Linux IRQ 8 */
@@ -1804,6 +1815,162 @@ index 000000000..45a7d4f54
 +		    ((sc->sc_link[p] & OVR_FDX) ? IFM_FDX : IFM_HDX);
 +		break;
 +	}
++}
+diff --git a/sys/arch/evbmips/bcm63381/bcmled.c b/sys/arch/evbmips/bcm63381/bcmled.c
+new file mode 100644
+index 000000000..0b91ff21e
+--- /dev/null
++++ b/sys/arch/evbmips/bcm63381/bcmled.c
+@@ -0,0 +1,150 @@
++/*	$NetBSD$	*/
++
++/*
++ * LEDs and buttons of the ZTE / OTE Speedport Entry 2i, on GPIO pins of
++ * the BCM63381.  The pins are those the stock kernel uses; which LED is
++ * on which of them is not written anywhere, so they go by pin number:
++ *
++ *	hw.led.gpioN	-1 as the boot loader left it, 0 off, 1 on,
++ *			2 slow, 3 fast blinking
++ *	hw.led.buttons	pressed buttons: 1 = pin 37, 2 = 38, 4 = 40
++ *
++ * All of them are active low.  Nothing is written to a pin before its
++ * sysctl is set.
++ */
++
++#include <sys/cdefs.h>
++__KERNEL_RCSID(0, "$NetBSD$");
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/callout.h>
++#include <sys/kernel.h>
++#include <sys/sysctl.h>
++
++#include <mips/cpuregs.h>
++
++#include <evbmips/bcm63381/bcm63381reg.h>
++
++#define	SLOW	5		/* tenths of a second on, and off */
++#define	FAST	1
++
++static const int bcmled_pin[] = { 31, 32, 33, 34, 35, 39, 42 };
++static const int bcmled_button[] = { 37, 38, 40 };
++#define	NLED	__arraycount(bcmled_pin)
++
++static int		bcmled_mode[NLED] = { -1, -1, -1, -1, -1, -1, -1 };
++static callout_t	bcmled_callout;
++static bool		bcmled_ticking, bcmled_ready;
++static u_int		bcmled_time;
++
++static void
++bcmled_put(int pin, bool on)
++{
++	const uint32_t bit = 1U << (pin & 31);
++	int s;
++
++	s = splhigh();
++	if (on)
++		BCM63381_REG(BCM63381_GPIO_DATA(pin)) &= ~bit;
++	else
++		BCM63381_REG(BCM63381_GPIO_DATA(pin)) |= bit;
++	BCM63381_REG(BCM63381_GPIO_DIR(pin)) |= bit;
++	splx(s);
++}
++
++static void
++bcmled_tick(void *arg)
++{
++	bool any = false;
++
++	bcmled_time++;
++	for (size_t i = 0; i < NLED; i++) {
++		const int half = bcmled_mode[i] == 2 ? SLOW : FAST;
++
++		if (bcmled_mode[i] < 2)
++			continue;
++		any = true;
++		if (bcmled_time % half == 0)
++			bcmled_put(bcmled_pin[i],
++			    (bcmled_time / half & 1) != 0);
++	}
++	bcmled_ticking = any;
++	if (any)
++		callout_schedule(&bcmled_callout, hz / 10);
++}
++
++static int
++bcmled_sysctl(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	const size_t i = (int *)node.sysctl_data - bcmled_mode;
++	int error, s, v = bcmled_mode[i];
++
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (v < -1 || v > 3)
++		return EINVAL;
++	s = splsoftclock();
++	/*
++	 * Not in the setup function: that runs before callout_startup(),
++	 * and callout_setfunc() takes a lock that is made there.
++	 */
++	if (!bcmled_ready) {
++		callout_init(&bcmled_callout, 0);
++		callout_setfunc(&bcmled_callout, bcmled_tick, NULL);
++		bcmled_ready = true;
++	}
++	if (v != bcmled_mode[i]) {
++		bcmled_mode[i] = v;
++		if (v >= 0)
++			bcmled_put(bcmled_pin[i], v != 0);
++		if (v >= 2 && !bcmled_ticking) {
++			bcmled_ticking = true;
++			callout_schedule(&bcmled_callout, hz / 10);
++		}
++	}
++	splx(s);
++	return 0;
++}
++
++static int
++bcmled_sysctl_buttons(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	int v = 0;
++
++	for (size_t i = 0; i < __arraycount(bcmled_button); i++) {
++		const int pin = bcmled_button[i];
++
++		if ((BCM63381_REG(BCM63381_GPIO_DATA(pin)) &
++		    (1U << (pin & 31))) == 0)
++			v |= 1 << i;
++	}
++	node.sysctl_data = &v;
++	return sysctl_lookup(SYSCTLFN_CALL(&node));
++}
++
++SYSCTL_SETUP(sysctl_bcmled_setup, "sysctl hw.led subtree setup")
++{
++	const struct sysctlnode *node;
++	char name[8];
++
++	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "led",
++	    SYSCTL_DESCR("LEDs and buttons"), NULL, 0, NULL, 0,
++	    CTL_HW, CTL_CREATE, CTL_EOL) != 0)
++		return;
++	for (size_t i = 0; i < NLED; i++) {
++		snprintf(name, sizeof(name), "gpio%d", bcmled_pin[i]);
++		sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE,
++		    CTLTYPE_INT, name,
++		    SYSCTL_DESCR("-1 untouched, 0 off, 1 on, 2 slow, 3 fast"),
++		    bcmled_sysctl, 0, &bcmled_mode[i], 0,
++		    CTL_CREATE, CTL_EOL);
++	}
++	sysctl_createv(clog, 0, &node, NULL, 0,
++	    CTLTYPE_INT, "buttons", SYSCTL_DESCR("pressed buttons"),
++	    bcmled_sysctl_buttons, 0, NULL, 0, CTL_CREATE, CTL_EOL);
 +}
 diff --git a/sys/arch/evbmips/bcm63381/bcmnand.c b/sys/arch/evbmips/bcm63381/bcmnand.c
 new file mode 100644
@@ -7891,10 +8058,10 @@ index 000000000..e12a23857
 +}
 diff --git a/sys/arch/evbmips/bcm63381/machdep.c b/sys/arch/evbmips/bcm63381/machdep.c
 new file mode 100644
-index 000000000..b76e8e43b
+index 000000000..a77ca4f6e
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/machdep.c
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,594 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -8092,6 +8259,26 @@ index 000000000..b76e8e43b
 +	return 0;
 +}
 +
++/* The watchdog of the first stage: 1 it runs, write 0 to stop it. */
++static int
++bcm63381_sysctl_watchdog(SYSCTLFN_ARGS)
++{
++	struct sysctlnode node = *rnode;
++	int v, error;
++
++	v = BCM63381_REG(BCM63381_WDT_DEFCOUNT) == BCM63381_WDT_WATCH;
++	node.sysctl_data = &v;
++	error = sysctl_lookup(SYSCTLFN_CALL(&node));
++	if (error || newp == NULL)
++		return error;
++	if (v != 0)
++		return EINVAL;
++	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
++	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
++	BCM63381_REG(BCM63381_WDT_DEFCOUNT) = 0;
++	return 0;
++}
++
 +SYSCTL_SETUP(sysctl_bcm63381_setup, "sysctl hw.bcm63381 subtree setup")
 +{
 +	const struct sysctlnode *node;
@@ -8104,6 +8291,9 @@ index 000000000..b76e8e43b
 +	sysctl_createv(clog, 0, &node, NULL,
 +	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT,
 +	    "val", NULL, bcm63381_sysctl_val, 0, NULL, 0, CTL_CREATE, CTL_EOL);
++	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
++	    "watchdog", SYSCTL_DESCR("1: resets the system soon; 0 stops it"),
++	    bcm63381_sysctl_watchdog, 0, NULL, 0, CTL_CREATE, CTL_EOL);
 +}
 +
 +/*
@@ -8195,9 +8385,18 @@ index 000000000..b76e8e43b
 +	vaddr_t kernend;
 +	extern char edata[], end[];
 +
-+	/* The vendor system may leave the watchdog running. */
-+	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
-+	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
++	/*
++	 * The vendor system may leave the watchdog running.  That of our
++	 * first stage goes on: it resets a new system that does not come
++	 * up, until rc.router turns it off (hw.bcm63381.watchdog).
++	 */
++	if (BCM63381_REG(BCM63381_WDT_DEFCOUNT) == BCM63381_WDT_WATCH) {
++		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_START1;
++		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_START2;
++	} else {
++		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
++		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
++	}
 +
 +	/* No peripheral may interrupt either thread until asked to. */
 +	BCM63381_REG(BCM63381_IRQ_MASK_HI(0)) = 0;
@@ -8650,10 +8849,10 @@ index 000000000..eb8257713
 +makeoptions 	CPPFLAGS+="-DBCM63381_IRQDEBUG"
 diff --git a/sys/arch/evbmips/conf/files.bcm63381 b/sys/arch/evbmips/conf/files.bcm63381
 new file mode 100644
-index 000000000..64858f8d4
+index 000000000..67b5f43de
 --- /dev/null
 +++ b/sys/arch/evbmips/conf/files.bcm63381
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,68 @@
 +#	$NetBSD$
 +
 +file	arch/evbmips/bcm63381/autoconf.c
@@ -8662,6 +8861,7 @@ index 000000000..64858f8d4
 +file	arch/evbmips/bcm63381/bcm63381_pcimem.c
 +file	arch/evbmips/bcm63381/bcm63381_dma.c
 +file	arch/evbmips/bcm63381/bcm63381_intr.c
++file	arch/evbmips/bcm63381/bcmled.c
 +
 +file	arch/evbmips/evbmips/interrupt.c
 +
