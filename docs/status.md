@@ -200,6 +200,9 @@ In this order (decided 24 December 2026).
 - The access point that opens when the network of the uplink is missing, tried on 30 December with a name that does not
   exist (client mode, nothing saved): own Wi-Fi on the air after 110 s, the ESP32 joined within a second, dashboard
   reachable by cable and Wi-Fi, Internet back over the WAN port. Not tried: the way back when the network returns.
+- Repeater on the home network, 30 December (#133, -68 dBm, no WAN cable in use): 0 of 240 pings lost in two
+  measurements of 30 s, pages at once, one download 3.7 and 7.2 Mb/s, comes up by itself after a restart. Earlier the
+  same network was slow and lost much; what differs is not known, so this needs days, not minutes.
 - Port 4 (index 3) works from flash (#133, 30 December): cable plugged in while running and cable in from the start, no
   ping of 300 with 1400 bytes lost, 39 MB out and 26 MB in complete. The time it received nothing was after a start from
   RAM out of the stock system; the cause is not known, probably something the stock system leaves in the switch.
