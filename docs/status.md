@@ -190,7 +190,13 @@ In this order (decided 24 December 2026).
   Internet through it still fine; back in the same second as the next LAN link. Not the change of mode, not the
   receiver or transmitter sets, not the station: all that was tested with a cable plugged in. #133 (in
   flash) keeps the link of `bcmeth0` up; with the cable out the display of the
-  ESP32 went on showing the speeds it reads from the router (seen by eye, 29 December 23:50; its log is still to be read).
+  ESP32 went on showing the speeds it reads from the router (29 December 23:50), and its log of the night
+  confirms it: about 14 hours without a LAN cable, 35 of 50119 pings to the router lost (0.07 %), no outage of the
+  router, no restart, Wi-Fi never lost.
+- Internet behind the OpenWrt, same night: 241 short outages (35 minutes in all, longest 53 s), 4.4 % of the pings
+  lost, 10 to 15 % in the afternoon. Measured on 30 December: from the Speedport to the OpenWrt 0 of 200 lost, beyond it
+  42 % lost, while the Mac on the home Wi-Fi lost 0 of 180. So it is lost at the OpenWrt or on its way to the home
+  router, not in the Speedport.
 - Port 4 (index 3): plugged in after the start from RAM it had link at 100 Mb/s, sent, and received nothing, not even
   after new autonegotiation; the same cable in port 2 worked at once. With #126 from flash it had worked. Not explained.
 - A pulled WAN cable: dhcpcd on NetBSD takes a lost carrier for roaming and keeps the address (`if_roaming()`),
