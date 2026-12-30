@@ -536,10 +536,10 @@ index 000000000..a1ef4d86a
 +#endif /* _EVBMIPS_BCM63381_BCM63381VAR_H_ */
 diff --git a/sys/arch/evbmips/bcm63381/bcmeth.c b/sys/arch/evbmips/bcm63381/bcmeth.c
 new file mode 100644
-index 000000000..45a7d4f54
+index 000000000..7fc056436
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcmeth.c
-@@ -0,0 +1,1276 @@
+@@ -0,0 +1,1285 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -1769,6 +1769,15 @@ index 000000000..45a7d4f54
 +		for (p = 0; p < NPORTS; p++)
 +			if ((mask & (1U << p)) && sc->sc_link[p] != 0)
 +				up = true;
++		/*
++		 * The address of the LAN is on bcmeth0, and the access
++		 * point is bridged with it.  With the last cable out, a
++		 * link that is down would mark that address as detached:
++		 * no ARP and no answers for those on the Wi-Fi either.
++		 * hw.bcmeth0.ports tells about the cables.
++		 */
++		if (i == IF_LAN)
++			up = true;
 +		if_link_state_change(IFP(sc, i),
 +		    up ? LINK_STATE_UP : LINK_STATE_DOWN);
 +	}
