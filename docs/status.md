@@ -197,6 +197,9 @@ In this order (decided 24 December 2026).
   lost, 10 to 15 % in the afternoon. Measured on 30 December: from the Speedport to the OpenWrt 0 of 200 lost, beyond it
   42 % lost, while the Mac on the home Wi-Fi lost 0 of 180. So it is lost at the OpenWrt or on its way to the home
   router, not in the Speedport.
+- The access point that opens when the network of the uplink is missing, tried on 30 December with a name that does not
+  exist (client mode, nothing saved): own Wi-Fi on the air after 110 s, the ESP32 joined within a second, dashboard
+  reachable by cable and Wi-Fi, Internet back over the WAN port. Not tried: the way back when the network returns.
 - Port 4 (index 3) works from flash (#133, 30 December): cable plugged in while running and cable in from the start, no
   ping of 300 with 1400 bytes lost, 39 MB out and 26 MB in complete. The time it received nothing was after a start from
   RAM out of the stock system; the cause is not known, probably something the stock system leaves in the switch.
