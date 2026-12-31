@@ -81,6 +81,7 @@ def status():
         "limits": ["192.168.1.102 20000 5000"],
         "vpn_up": False, "vpn_key": False, "vpn_handshake": "", "flash": "saved",
     }
+    st["conf"]["SETUP"] = "new" if MOCK["setup"] == "1" else "done"
     if MOCK["cut"] == "wan":
         st["wan"]["state"] = "down"
     if MOCK["repeater"] == "1":
@@ -113,8 +114,9 @@ SCAN = "SSID                 BSSID              CHAN RATE  S:N     INT CAPS\n" +
         ("Workshop", 11, 70), ("Neighbour with a long name", 11, 47), ("Cafe", 11, 43),
         ("Second floor", 8, 38), ("Printer", 7, 30), ("", 1, 22)]))
 TOOL = {"running": False, "tool": "ping", "secs": 3, "pcap": 0, "out": PING}
-# cut: none, wan (no address), gw or net (outage now); repeater: 0 or 1
-MOCK = {"cut": "none", "repeater": "0"}
+# cut: none, wan (no address), gw or net (outage now); repeater: 0 or 1;
+# setup: 1 = the questions of the first start
+MOCK = {"cut": "none", "repeater": "0", "setup": os.environ.get("MOCK_SETUP", "0")}
 
 # The update page: a real .spfw file is taken and its header shown, nothing
 # is written.  MOCK_UPDATE=write (or another error name) lets it fail.
@@ -190,6 +192,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/api/tool":
             TOOL.update(tool="scan" if b"tool=scan" in body else "ping",
                         out=SCAN if b"tool=scan" in body else PING)
+        elif self.path == "/api/label":
+            return self.json(200, {"ssid": "NetBSD-EX01", "psk": "examp2ewpa23",
+                                   "key": "examp2ekey"})
+        elif self.path == "/api/setup" or b"setup=done" in body:
+            MOCK["setup"] = "0"
         elif self.path == "/api/mock":  # from the console: cut=net, repeater=1, ...
             MOCK.update(x.split("=") for x in body.decode().split("&"))
         self.json(200, {"saved": True})
