@@ -1,6 +1,7 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #137 in flash (31 December), #136 kept behind it. The full
+State of 24 December 2026. The write of #138 was cut off by a restart of the router on 31 December (cause not known); as
+meant for that case the stock firmware started from slot 0. To do: start #138 from RAM and write it again. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
