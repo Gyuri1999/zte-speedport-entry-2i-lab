@@ -224,7 +224,7 @@ In this order (decided 24 December 2026).
   Likely cause, found in the code: the time of the first beacon was a small constant while the clock is that of the
   uplink, so it could lie up to 35 minutes ahead. #138 sets it from the present clock. Tried from RAM with the clock at
   0xf3231c66, a case that failed by this explanation: found by the Mac in every one of 8 searches. One start only.
-  From flash it was not solved: not found in the first 70 s, then in most searches, not in all. After the first setup and with
+  With #139 another device of the user found it and joined. From flash it was not solved: not found in the first 70 s, then in most searches, not in all. After the first setup and with
   #139 not found by the Mac in any of more than 50 searches. Next: listen with the ESP32 for the beacons. Not tried: another
   channel at the home access point, other receive gains while a station is near.
 - The serial console sometimes stops (#133 and #137, 31 December), kernel messages go on. Likely cause: the
