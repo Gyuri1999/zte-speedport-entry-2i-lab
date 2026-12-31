@@ -3003,10 +3003,10 @@ index 000000000..9bdc5da2b
 +}
 diff --git a/sys/arch/evbmips/bcm63381/bcmuart.c b/sys/arch/evbmips/bcm63381/bcmuart.c
 new file mode 100644
-index 000000000..d41589d84
+index 000000000..5435dfab8
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcmuart.c
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,526 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -3137,10 +3137,13 @@ index 000000000..d41589d84
 +
 +	s = splhigh();
 +	bcmuart_early_putc(c);
-+	/* wait until it is on the wire so that a following reset keeps it */
++	/*
++	 * Wait until it is on the wire so that a following reset keeps it.
++	 * Not by TXFIFOEMT in UART_IR: reading that register takes the event
++	 * away from bcmuart_intr(), and the tty then waits for it for good.
++	 */
 +	timo = 1000000;
-+	while ((RD(va, UART_IR) & UART_IR_STAT(UART_INT_TXFIFOEMT)) == 0 &&
-+	    --timo > 0)
++	while (UART_MCTL_TXFIFOFILL(RD(va, UART_MCTL)) != 0 && --timo > 0)
 +		continue;
 +	splx(s);
 +}
@@ -3282,7 +3285,8 @@ index 000000000..d41589d84
 +
 +	/* transmit */
 +	if (sc->sc_tx_busy &&
-+	    (ir & UART_IR_STAT(UART_INT_TXFIFOEMT)) != 0) {
++	    ((ir & UART_IR_STAT(UART_INT_TXFIFOEMT)) != 0 ||
++	    UART_MCTL_TXFIFOFILL(mctl) == 0)) {
 +		if (sc->sc_tbc > 0) {
 +			bcmuart_fill_tx(sc);
 +		} else {
@@ -3531,10 +3535,10 @@ index 000000000..d41589d84
 +}
 diff --git a/sys/arch/evbmips/bcm63381/if_bnw.c b/sys/arch/evbmips/bcm63381/if_bnw.c
 new file mode 100644
-index 000000000..2b3044940
+index 000000000..6fcff5368
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/if_bnw.c
-@@ -0,0 +1,4107 @@
+@@ -0,0 +1,4109 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -6421,6 +6425,7 @@ index 000000000..2b3044940
 +{
 +	struct ieee80211com *ic = &sc->sc_apic;
 +	struct ieee80211_channel *c;
++	uint32_t clock;
 +	int i;
 +
 +	if (sc->sc_apon || !sc->sc_running ||
@@ -6447,13 +6452,14 @@ index 000000000..2b3044940
 +		if (sc->sc_hwkey[i].hk_algo != 0)
 +			bnw_key_write(sc, i);
 +	sc->sc_apon = true;
-+	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval, 1);
 +	bnw_beacon_upload(sc);
 +	bnw_updateslot(&sc->sc_apif);
++	/* from here on the clock is not set by the other network any more */
 +	bnw_phy_set_opmode(sc->sc_phy, 1,
 +	    (sc->sc_if.if_flags & IFF_PROMISC) != 0, 1);
-+	aprint_normal_ifnet(&sc->sc_apif, "on the air, channel %d\n",
-+	    sc->sc_curchan);
++	clock = bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval, 1);
++	aprint_normal_ifnet(&sc->sc_apif, "on the air, channel %d, clock 0x%08x\n",
++	    sc->sc_curchan, clock);
 +}
 +
 +static void
