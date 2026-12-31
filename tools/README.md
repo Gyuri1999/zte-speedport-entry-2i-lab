@@ -23,6 +23,7 @@ Python 3; the serial tools need `pyserial`.
 | `esp32_wifi.py` | gives that ESP32 the Wi-Fi over the console, the passphrase is typed without being shown |
 | `test_night.py` | the counting of that log |
 | `test_dnsretry.py` | `spdnsd` asks again when queries get lost |
+| `test_shsmall.py` | the scripts of the image use only what its small `sh` knows |
 | `test_factory.py` | the label's record in flash, factory settings, the button |
 | `test_twoslots.py` | two systems in slot 1: `spupdate` and the first stage on a file as the flash, and in qemu |
 | `test_leds.py`, `test_fallback.py`, `test_lanroute.py` | LED states and LAN address, access point without an uplink, routes of the LAN |
