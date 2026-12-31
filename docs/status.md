@@ -1,7 +1,7 @@
 # Status and open problems
 
-State of 24 December 2026. The write of #138 was cut off by a restart of the router on 31 December (cause not known); as
-meant for that case the stock firmware started from slot 0. To do: start #138 from RAM and write it again. The full
+State of 24 December 2026, kernel #138 in flash (31 December), no older system behind it: its first write was cut off by a
+restart (cause not known), the stock firmware started as meant for that case, and #138 was written again from RAM. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -223,6 +223,8 @@ In this order (decided 24 December 2026).
   Likely cause, found in the code: the time of the first beacon was a small constant while the clock is that of the
   uplink, so it could lie up to 35 minutes ahead. #138 sets it from the present clock. Tried from RAM with the clock at
   0xf3231c66, a case that failed by this explanation: found by the Mac in every one of 8 searches. One start only.
+  From flash it was not solved: not found in the first 70 s, then in most searches, not in all. Open. Not tried: another
+  channel at the home access point, other receive gains while a station is near.
 - The serial console sometimes stops (#133 and #137, 31 December), kernel messages go on. Likely cause: the
   polled output of kernel messages read the interrupt register and took the "sent" event away from the tty. Changed in
   #138, but #138 did not take input either. So there is another cause; a loose wire is not ruled out.
