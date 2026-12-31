@@ -209,7 +209,8 @@ In this order (decided 24 December 2026).
   Internet outage longer than about 5 s. The first half hour (17:48 to 18:00) was bad also towards the router
   itself, longest outage 26 s; cause not known. DNS lost 3.8 % of single queries: `spdnsd` sends a query once and does
   not repeat it. Done in #136: again after 0.6 and 1.7 s.
-- First start and label (#136, 31 December; not tried on the router yet, only its parts on a computer): without settings
+- First start and label (#136, 31 December; tried on the router with #138: label made, button held, settings gone, started with the
+  Wi-Fi of the label on channel 6, found by a Mac in 4 of 4 searches; the button has to be held some seconds longer than 10): without settings
   in flash the router starts as an access point with the name and passwords of its label and the dashboard asks three
   questions. The label is made and printed by the dashboard; the router makes the passwords itself and keeps them in
   block 898, apart from the settings. Factory settings from the dashboard or with the only button (GPIO 38) held 10 s.
