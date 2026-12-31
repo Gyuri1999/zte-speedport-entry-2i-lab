@@ -1827,10 +1827,10 @@ index 000000000..7fc056436
 +}
 diff --git a/sys/arch/evbmips/bcm63381/bcmled.c b/sys/arch/evbmips/bcm63381/bcmled.c
 new file mode 100644
-index 000000000..0b91ff21e
+index 000000000..34b150459
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/bcmled.c
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,151 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -1840,7 +1840,8 @@ index 000000000..0b91ff21e
 + *
 + *	hw.led.gpioN	-1 as the boot loader left it, 0 off, 1 on,
 + *			2 slow, 3 fast blinking
-+ *	hw.led.buttons	pressed buttons: 1 = pin 37, 2 = 38, 4 = 40
++ *	hw.led.buttons	pressed buttons: 1 = pin 37, 2 = 38, 4 = 40; the
++ *			only button of the router is on 38
 + *
 + * All of them are active low.  Nothing is written to a pin before its
 + * sysctl is set.
@@ -3530,7 +3531,7 @@ index 000000000..d41589d84
 +}
 diff --git a/sys/arch/evbmips/bcm63381/if_bnw.c b/sys/arch/evbmips/bcm63381/if_bnw.c
 new file mode 100644
-index 000000000..dbe9a9a73
+index 000000000..2b3044940
 --- /dev/null
 +++ b/sys/arch/evbmips/bcm63381/if_bnw.c
 @@ -0,0 +1,4107 @@
@@ -6400,7 +6401,7 @@ index 000000000..dbe9a9a73
 +			if (sc->sc_beacon == NULL)
 +				aprint_error_dev(sc->sc_dev, "no beacon\n");
 +			bnw_phy_beacon_interval(sc->sc_phy,
-+			    ic->ic_bss->ni_intval);
++			    ic->ic_bss->ni_intval, 0);
 +			bnw_beacon_upload(sc);
 +		}
 +		bnw_ap_on(sc);
@@ -6446,7 +6447,7 @@ index 000000000..dbe9a9a73
 +		if (sc->sc_hwkey[i].hk_algo != 0)
 +			bnw_key_write(sc, i);
 +	sc->sc_apon = true;
-+	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval);
++	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval, 1);
 +	bnw_beacon_upload(sc);
 +	bnw_updateslot(&sc->sc_apif);
 +	bnw_phy_set_opmode(sc->sc_phy, 1,

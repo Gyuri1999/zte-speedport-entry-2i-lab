@@ -129,10 +129,10 @@ index 000000000..df4a3de32
 +#include "dist/cordic.c"
 diff --git a/sys/external/gpl2/b43/b43_glue.c b/sys/external/gpl2/b43/b43_glue.c
 new file mode 100644
-index 000000000..0d96ddbab
+index 000000000..42a8d840b
 --- /dev/null
 +++ b/sys/external/gpl2/b43/b43_glue.c
-@@ -0,0 +1,1072 @@
+@@ -0,0 +1,1078 @@
 +/*	$NetBSD$	*/
 +
 +/*
@@ -1192,16 +1192,22 @@ index 000000000..0d96ddbab
 +	b43_write16(&bp->wldev, B43_MMIO_IFSSLOT, 510 + (shslot ? 9 : 20));
 +}
 +
-+/* As Linux b43_set_beacon_int(); interval in TU */
++/*
++ * As Linux b43_set_beacon_int(); interval in TU.  half: half an interval
++ * later than the clock says.  The access point of the repeater has the clock
++ * of the network it is in, on the same channel: without this its beacons
++ * are due at the very moment of the beacons of that network.
++ */
 +void
-+bnw_phy_beacon_interval(struct bnw_phy *bp, int intval)
++bnw_phy_beacon_interval(struct bnw_phy *bp, int intval, int half)
 +{
 +	struct b43_wldev *dev = &bp->wldev;
 +
 +	b43_maskset32(dev, B43_MMIO_MACCTL, ~0, B43_MACCTL_TBTTHOLD);
 +	(void)b43_read32(dev, B43_MMIO_MACCTL);
 +	b43_write32(dev, B43_MMIO_TSF_CFP_REP, intval << 16);
-+	b43_write32(dev, B43_MMIO_TSF_CFP_START, intval << 10);
++	b43_write32(dev, B43_MMIO_TSF_CFP_START,
++	    (intval << 10) + (half ? intval << 9 : 0));
 +	b43_maskset32(dev, B43_MMIO_MACCTL, ~B43_MACCTL_TBTTHOLD, 0);
 +	(void)b43_read32(dev, B43_MMIO_MACCTL);
 +}
@@ -1746,7 +1752,7 @@ index 000000000..799bf30f9
 +#include "dist/tables_nphy.c"
 diff --git a/sys/external/gpl2/b43/bnw_phy.h b/sys/external/gpl2/b43/bnw_phy.h
 new file mode 100644
-index 000000000..964c14539
+index 000000000..0e08f24cd
 --- /dev/null
 +++ b/sys/external/gpl2/b43/bnw_phy.h
 @@ -0,0 +1,70 @@
@@ -1810,7 +1816,7 @@ index 000000000..964c14539
 +		    const uint8_t *);
 +void		bnw_phy_set_opmode(struct bnw_phy *, int, int, int);
 +int		bnw_phy_beacon_set(struct bnw_phy *, const uint8_t *, size_t);
-+void		bnw_phy_beacon_interval(struct bnw_phy *, int);
++void		bnw_phy_beacon_interval(struct bnw_phy *, int, int);
 +void		bnw_phy_set_slot(struct bnw_phy *, int);
 +void		bnw_phy_pmq_drain(struct bnw_phy *);
 +void		bnw_phy_mcast_cookie(struct bnw_phy *, uint16_t);
