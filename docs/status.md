@@ -221,10 +221,11 @@ In this order (decided 24 December 2026).
   it is found at the first try every time (5 of 5). Counters of the microcode, repeater on channel 11 against access point:
   frames sent 26 and 21 a second, frames with a bad checksum 113 and 16. Open: whether the beacons go out in time.
   Likely cause, found in the code: the time of the first beacon was a small constant while the clock is that of the
-  uplink, so it could lie up to 35 minutes ahead. #138 sets it from the present clock. Not tried on the router yet.
+  uplink, so it could lie up to 35 minutes ahead. #138 sets it from the present clock. Tried from RAM with the clock at
+  0xf3231c66, a case that failed by this explanation: found by the Mac in every one of 8 searches. One start only.
 - The serial console sometimes stops (#133 and #137, 31 December), kernel messages go on. Likely cause: the
   polled output of kernel messages read the interrupt register and took the "sent" event away from the tty. Changed in
-  #138, not tried yet.
+  #138, but #138 did not take input either. So there is another cause; a loose wire is not ruled out.
 - Port 4 (index 3) works from flash (#133, 30 December): cable plugged in while running and cable in from the start, no
   ping of 300 with 1400 bytes lost, 39 MB out and 26 MB in complete. The time it received nothing was after a start from
   RAM out of the stock system; the cause is not known, probably something the stock system leaves in the switch.
