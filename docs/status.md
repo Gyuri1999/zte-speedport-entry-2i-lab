@@ -1,6 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #136 in flash (31 December), #133 kept behind it. The full
+State of 24 December 2026, kernel #137 in flash (31 December), #136 kept behind it. The full
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -214,8 +214,8 @@ In this order (decided 24 December 2026).
   block 898, apart from the settings. Factory settings from the dashboard or with the only button (GPIO 38) held 10 s.
 - The access point of the repeater was not seen by a Mac for up to 48 minutes after a start (#133), while an ESP32 used
   it. Likely the beacons were due at the same moment as those of the uplink on the same channel, since the router takes
-  over its clock; not proven. #136 sends them half an interval later: seen within seconds in 3 of 3 starts, one
-  scan of some 30 missed it.
+  over its clock; not proven. #136 sends them half an interval later: seen within seconds in 4 of 4 starts, but
+  after the start of #137 not for the first 40 s or so. So better at most, not solved.
 - The serial console sometimes stops taking input (#133, 31 December), output goes on. Cause not known.
 - Port 4 (index 3) works from flash (#133, 30 December): cable plugged in while running and cable in from the start, no
   ping of 300 with 1400 bytes lost, 39 MB out and 26 MB in complete. The time it received nothing was after a start from

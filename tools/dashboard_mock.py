@@ -8,7 +8,7 @@ branch.  Listens on 127.0.0.1 only.  Any panel password is accepted, and
 settings sent to it are answered with "saved" and forgotten.  Every name
 and address below is invented; the MAC addresses are locally administered.
 """
-import hashlib, http.server, json, math, os, sys, time
+import hashlib, http.server, json, math, os, sys, time, urllib.parse
 
 if len(sys.argv) < 2:
     sys.exit(__doc__)
@@ -193,8 +193,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             TOOL.update(tool="scan" if b"tool=scan" in body else "ping",
                         out=SCAN if b"tool=scan" in body else PING)
         elif self.path == "/api/label":
-            return self.json(200, {"ssid": "NetBSD-EX01", "psk": "examp2ewpa23",
-                                   "key": "examp2ekey"})
+            q = urllib.parse.parse_qs(body.decode())
+            return self.json(200, {"ssid": "NetBSD-EX01", "psk": q.get("psk", ["examp2ewpa23"])[0],
+                                   "key": q.get("key", ["examp2ekey"])[0]})
         elif self.path == "/api/setup" or b"setup=done" in body:
             MOCK["setup"] = "0"
         elif self.path == "/api/mock":  # from the console: cut=net, repeater=1, ...

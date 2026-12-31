@@ -61,6 +61,11 @@ int main(void) {
  assert(!strncmp(readfile("psk", 99), f.psk, 12) && !strncmp(readfile("key", 99), f.key, 10));
  nerase = 0; assert(flash_forget() == NULL && nerase == 2 && erased[0] == 896 && erased[1] == 897); assert(fact_read(fd, &g) == 1);
  for (off_t k = 0; k < 80; k++) { char x, y; off_t at = 898L * FLASH_BLOCK + k; pread(fd, &x, 1, at); y = x ^ 4; pwrite(fd, &y, 1, at); int r = fact_read(fd, &g); assert(r == 0 || (r == 1 && k > 68)); pwrite(fd, &x, 1, at); }
+ char was[64], l63[65]; strcpy(was, f.psk); memset(l63, 'z', 64); l63[64] = 0;
+ assert(!strcmp(fact_choose(&f, "short", "goodkey"), "psklen") && !strcmp(f.psk, was)); assert(!strcmp(fact_choose(&f, l63, NULL), "psklen"));
+ assert(!strcmp(fact_choose(&f, "goodpass1", "a b c d"), "chars") && !strcmp(f.psk, was)); assert(!strcmp(fact_choose(&f, "tab\there12", ""), "pskchars")); assert(!strcmp(fact_choose(&f, "", "five5"), "length"));
+ assert(!fact_choose(&f, "", "key=with=eq") && !strcmp(f.psk, was)); assert(!fact_choose(&f, "a=b c;d\\\"#'", NULL)); assert(!fact_write(fd, &f) && fact_read(fd, &g) == 1 && !strcmp(g.psk, "a=b c;d\\\"#'") && !strcmp(g.key, "key=with=eq"));
+ l63[63] = 0; assert(!fact_choose(&f, l63, NULL) && !fact_write(fd, &f) && fact_read(fd, &g) == 1 && !strcmp(g.psk, l63));
  int i, n;
  for (i = 0; i < 50; i++) assert(reset_held(true) == 0);		/* stuck since the start */
  assert(reset_held(false) == 0);
