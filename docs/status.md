@@ -1,7 +1,6 @@
 # Status and open problems
 
-State of 24 December 2026, kernel #138 in flash (31 December), no older system behind it: its first write was cut off by a
-restart (cause not known), the stock firmware started as meant for that case, and #138 was written again from RAM. The full
+State of 24 December 2026, kernel #139 in flash (31 December), #138 kept behind it.
 log with every build is in [netbsd-router-roadmap.md](netbsd-router-roadmap.md).
 
 ## Two ways to start, two states
@@ -210,7 +209,8 @@ In this order (decided 24 December 2026).
   itself, longest outage 26 s; cause not known. DNS lost 3.8 % of single queries: `spdnsd` sends a query once and does
   not repeat it. Done in #136: again after 0.6 and 1.7 s.
 - First start and label (#136, 31 December; tried on the router with #138: label made, button held, settings gone, started with the
-  Wi-Fi of the label on channel 6, found by a Mac in 4 of 4 searches; the button has to be held some seconds longer than 10): without settings
+  Wi-Fi of the label on channel 6, found by a Mac in 4 of 4 searches; first setup done, Internet there, settings kept over a restart; its list of
+  networks was empty with #138, right with #139; the button has to be held some seconds longer than 10): without settings
   in flash the router starts as an access point with the name and passwords of its label and the dashboard asks three
   questions. The label is made and printed by the dashboard; the router makes the passwords itself and keeps them in
   block 898, apart from the settings. Factory settings from the dashboard or with the only button (GPIO 38) held 10 s.
@@ -224,7 +224,8 @@ In this order (decided 24 December 2026).
   Likely cause, found in the code: the time of the first beacon was a small constant while the clock is that of the
   uplink, so it could lie up to 35 minutes ahead. #138 sets it from the present clock. Tried from RAM with the clock at
   0xf3231c66, a case that failed by this explanation: found by the Mac in every one of 8 searches. One start only.
-  From flash it was not solved: not found in the first 70 s, then in most searches, not in all. Open. Not tried: another
+  From flash it was not solved: not found in the first 70 s, then in most searches, not in all. After the first setup and with
+  #139 not found by the Mac in any of more than 50 searches. Next: listen with the ESP32 for the beacons. Not tried: another
   channel at the home access point, other receive gains while a station is near.
 - The serial console sometimes stops (#133 and #137, 31 December), kernel messages go on. Likely cause: the
   polled output of kernel messages read the interrupt register and took the "sent" event away from the tty. Changed in

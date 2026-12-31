@@ -455,10 +455,10 @@ index 000000000..d528ad8cc
 +}
 diff --git a/distrib/evbmips/bcm63381ramdisk/rc.router b/distrib/evbmips/bcm63381ramdisk/rc.router
 new file mode 100644
-index 000000000..4baf18328
+index 000000000..26ef49a53
 --- /dev/null
 +++ b/distrib/evbmips/bcm63381ramdisk/rc.router
-@@ -0,0 +1,701 @@
+@@ -0,0 +1,704 @@
 +#!/bin/sh
 +#	$NetBSD$
 +#
@@ -1019,8 +1019,11 @@ index 000000000..4baf18328
 +	esac
 +	exit 0 ;;
 +scan)	# Wi-Fi networks in range, for the dashboard
-+	if [ -f /tmp/wifi.fallback -o "$SETUP" = new -a \
-+	    -f /var/run/hostapd.pid ] && [ -s /tmp/wifi.scan ]; then
++	# (one test in each [ ]: the sh of the image is built with SMALL)
++	seen=no
++	[ ! -f /tmp/wifi.fallback ] || seen=yes
++	[ "$SETUP" != new ] || [ ! -f /var/run/hostapd.pid ] || seen=yes
++	if [ $seen = yes ] && [ -s /tmp/wifi.scan ]; then
 +		echo "BEFORE-FALLBACK"
 +		cat /tmp/wifi.scan
 +	elif [ -f /var/run/hostapd.pid ] && [ ! -f /var/run/wpa_supplicant.pid ]
